@@ -16,7 +16,9 @@ const ICONS = {
   out: '<path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9"/>',
   zoom: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5M11 8v6M8 11h6"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
-  check: '<path d="m5 12 5 5 9-10"/>'
+  check: '<path d="m5 12 5 5 9-10"/>',
+  left: '<path d="M4 9h11a5 5 0 0 1 0 10h-3M4 9l4-4M4 9l4 4"/>',
+  right: '<path d="M20 9H9a5 5 0 0 0 0 10h3M20 9l-4-4M20 9l-4 4"/>'
 };
 const icon = name => {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -63,7 +65,7 @@ let lastClick = null;
 let running = false;
 
 const TABS = [['bad', 'Kapot'], ['doubt', 'Twijfel'], ['exact', 'Duplicaten'], ['similar', 'Gelijkend'],
-  ['small', 'Lage resolutie'], ['blur', 'Onscherp'], ['all', 'Alles'], ['trash', 'Prullenbak']];
+  ['small', 'Lage resolutie'], ['blur', 'Onscherp'], ['all', 'Alles'], ['rename', 'Hernoemen'], ['trash', 'Prullenbak']];
 
 const mp = i => i.w * i.h / 1e6;
 const limit = () => Number(store.get('mp', 2));
@@ -82,7 +84,7 @@ function list(name) {
     default: return it;
   }
 }
-const count = name => name === 'trash' ? data.trash.length
+const count = name => name === 'rename' ? '' : name === 'trash' ? data.trash.length
   : data.groups[name] ? data.groups[name].length : list(name).length;
 
 async function load() {
@@ -140,8 +142,9 @@ function slider(label, key, min, max, step, fallback, show) {
 function render() {
   $('#tabs').replaceChildren(...TABS.map(([k, label]) => el('button', {
     className: k === tab ? 'on' : '',
-    onclick: () => { tab = k; selected.clear(); lastClick = null; render(); }
+    onclick: () => { tab = k; renameIds = []; selected.clear(); lastClick = null; render(); }
   }, label, el('b', {}, String(count(k))))));
+  renderId++;
 
   const tools = $('#tools'), content = $('#content');
   tools.replaceChildren();
@@ -150,6 +153,7 @@ function render() {
 
   if (data.groups[tab]) return renderGroups(data.groups[tab]);
   if (tab === 'trash') return renderTrash();
+  if (tab === 'rename') { renderBar(); return renderRename(); }
 
   const items = list(tab);
   order = items.map(i => i.id);
@@ -200,6 +204,45 @@ function renderTrash() {
   renderBar();
 }
 
+/* hernoemen */
+let renderId = 0;
+let renameIds = [];      // leeg = de hele collectie
+async function renderRename() {
+  const mine = renderId;
+  const months = store.get('months', '0') === '1';
+  const p = await api('plan', { ids: renameIds, months });
+  if (mine !== renderId) return;
+  const total = p.groups.reduce((n, g) => n + g.length, 0);
+  const c = el('input', { type: 'checkbox', checked: months, onchange: () => { store.set('months', c.checked ? '1' : '0'); render(); } });
+  $('#tools').replaceChildren(el('label', {}, c, ' Mappen per jaar en maand'),
+    ...(renameIds.length ? [el('button', { onclick: () => { renameIds = []; render(); } }, 'Toon alle foto\'s')] : []),
+    el('span', { className: 'grow' }),
+    el('span', {}, `${total} bestanden`),
+    ...(p.undo ? [el('button', { onclick: async () => {
+      if (await ask(`De laatste keer hernoemen (${p.undo} bestanden) ongedaan maken?`, 'Ongedaan maken')) await action('undo', {});
+    } }, 'Ongedaan maken')] : []),
+    el('button', { className: 'primary', disabled: !total || running, onclick: async () => {
+      if (await ask(`${total} bestanden hernoemen?`, 'Hernoemen')) await action('rename', { ids: renameIds, months });
+    } }, 'Hernoemen'));
+  const notes = [p.stale && `${p.stale} foto's eerst opnieuw scannen.`,
+    p.unchanged && `${p.unchanged} hebben al de juiste naam.`,
+    p.undated.length && `${p.undated.length} zonder opnamedatum blijven ongewijzigd.`].filter(Boolean);
+  const content = $('#content');
+  content.replaceChildren();
+  if (notes.length) content.append(el('p', { className: 'note', title: p.undated.slice(0, 40).join('\n') }, notes.join(' ')));
+  if (!total) return empty('Niets te hernoemen');
+  const rows = p.groups.flat().map(([a, b]) => el('tr', {}, el('td', {}, a), el('td', {}, '→ ' + b)));
+  content.append(el('div', { className: 'card' }, el('table', { className: 'plan' }, el('tbody', {}, ...rows))));
+}
+
+function turn(ids, turns) {
+  // RAW en JPEG van dezelfde opname alleen samen draaien als dat is aangevinkt
+  const all = withPair ? [...new Set(ids.flatMap(id => [id, ...(byId.get(id)?.pair ?? [])]))] : ids;
+  return action('rotate', { ids: all, turns });
+}
+const turnButtons = fn => [['left', 3, 'Linksom draaien'], ['right', 1, 'Rechtsom draaien']]
+  .map(([name, turns, title]) => el('button', { className: 'icon', title, ariaLabel: title, onclick: () => fn(turns) }, icon(name)));
+
 function ask(text, yes) {
   $('#asktext').textContent = text;
   $('#yes').textContent = yes;
@@ -248,7 +291,8 @@ function renderBar() {
       const c = el('input', { type: 'checkbox', checked: withPair, onchange: () => withPair = c.checked });
       bar.append(el('label', {}, c, 'Ook RAW/JPEG-partner'));
     }
-    bar.append(b('Naar prullenbak', () => toTrash(ids), 'primary'));
+    bar.append(b('Naar prullenbak', () => toTrash(ids), 'primary'), ...turnButtons(t => turn(ids, t)),
+      b('Hernoemen', () => { renameIds = ids; selected.clear(); tab = 'rename'; render(); }));
     const rescue = items.filter(i => i.preview).map(i => i.id);
     if (rescue.length) bar.append(b(`JPEG redden (${rescue.length})`, () => { selected.clear(); action('extract', { ids: rescue }); }));
     if (items.some(i => i.status)) bar.append(b('Is goed', () => { selected.clear(); action('approve', { ids, value: true }); }));
@@ -270,6 +314,7 @@ function view(id) {
   $('#vfoot').replaceChildren(
     b('‹ Vorige', () => step(-1)),
     b('Naar prullenbak (Del)', () => viewerTrash(id), 'primary'),
+    ...turnButtons(t => viewerTurn(t)),
     ...(i.status ? [b('Is goed (G)', () => viewerApprove(id))] : []),
     ...(i.preview ? [b('JPEG redden', async () => { $('#viewer').close(); await action('extract', { ids: [id] }); })] : []),
     b(selected.has(id) ? 'Deselecteren' : 'Selecteren', () => { toggle(id); view(id); }),
@@ -290,6 +335,11 @@ const viewerTrash = id => advance(async () => {
   selected.delete(id);
   await action('trash', { ids: [id], pair: false });
 });
+async function viewerTurn(turns) {
+  const id = current;
+  await turn([id], turns);
+  view(id);
+}
 const viewerApprove = id => advance(() => action('approve', { ids: [id], value: true }));
 $('#vclose').append(icon('close'));
 $('#vclose').onclick = () => $('#viewer').close();
@@ -298,6 +348,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') step(-1);
   else if (e.key === 'ArrowRight') step(1);
   else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); viewerTrash(current); }
+  else if (e.key === 'r') viewerTurn(1);
   else if (e.key === 'g' && byId.get(current)?.status) viewerApprove(current);
 });
 

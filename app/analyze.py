@@ -17,7 +17,7 @@ RAW_EXT = {".nef", ".nrw", ".cr2", ".cr3", ".arw", ".dng", ".raf", ".orf", ".rw2
 OTHER_EXT = {".png", ".tif", ".tiff"}
 ALL_EXT = JPEG_EXT | RAW_EXT | OTHER_EXT
 
-VERSION = 1  # ophogen als de herkenning wijzigt: dan wordt opnieuw onderzocht
+VERSION = 2  # ophogen als de herkenning wijzigt: dan wordt opnieuw onderzocht
 THUMB = 400
 
 
@@ -162,8 +162,29 @@ def sharpness(img):
 def exif_taken(img):
     try:
         ex = img.getexif()
-        value = ex.get_ifd(0x8769).get(36867) or ex.get(306)
+        sub = ex.get_ifd(0x8769)
+        value = sub.get(36867) or sub.get(36868)
         return datetime.strptime(str(value)[:19], "%Y:%m:%d %H:%M:%S").timestamp()
+    except Exception:
+        return None
+
+
+def raw_taken(path):
+    """Opnamemoment van een RAW volgens exiftool."""
+    try:
+        p = subprocess.run(["exiftool", "-s3", "-DateTimeOriginal", path],
+                           capture_output=True, text=True, timeout=60)
+        return datetime.strptime(p.stdout.strip()[:19], "%Y:%m:%d %H:%M:%S").timestamp()
+    except Exception:
+        return None
+
+
+def raw_orientation(data):
+    """EXIF-oriëntatie van de RAW zelf; die geldt ook voor de ingebouwde JPEG."""
+    try:
+        import rawpy
+        with rawpy.imread(io.BytesIO(data)) as raw:
+            return {0: 1, 3: 3, 5: 8, 6: 6}.get(raw.sizes.flip)
     except Exception:
         return None
 
@@ -311,17 +332,7 @@ def analyze(path, thumb_path):
                         res["preview"] = 1
                 elif res["status"] == 2 and intact:
                     res["preview"] = 1
-            try:
-                with Image.open(io.BytesIO(preview)) as head:
-                    res["taken"] = exif_taken(head)
-            except Exception:
-                pass
-        if res["taken"] is None:
-            try:
-                with Image.open(io.BytesIO(data)) as head:
-                    res["taken"] = exif_taken(head)
-            except Exception:
-                pass
+        res["taken"] = raw_taken(path)
 
     else:
         try:

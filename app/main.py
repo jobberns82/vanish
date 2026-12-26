@@ -12,8 +12,9 @@ from PIL import Image, ImageOps
 
 import analyze
 import library as lib
+import organize
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -196,6 +197,39 @@ def extract():
     return jsonify(lib.extract(ids()))
 
 
+def idle():
+    if lib.state["running"]:
+        abort(app.response_class('{"error":"Wacht tot de scan klaar is"}', 409, mimetype="application/json"))
+
+
+def rename_args():
+    return (ids() or None), bool(body().get("months"))
+
+
+@app.post("/api/rotate")
+def rotate():
+    idle()
+    return jsonify(organize.rotate(ids(), int(body().get("turns", 1))))
+
+
+@app.post("/api/plan")
+def plan():
+    result = organize.plan(*rename_args())
+    return jsonify(**result, undo=organize.last_batch()["count"])
+
+
+@app.post("/api/rename")
+def rename():
+    idle()
+    return jsonify(organize.rename(*rename_args()))
+
+
+@app.post("/api/undo")
+def undo():
+    idle()
+    return jsonify(organize.undo())
+
+
 @app.get("/api/thumb/<int:file_id>")
 def thumb(file_id):
     r = lib.row(file_id)
@@ -215,10 +249,13 @@ def view(file_id):
         with open(path, "rb") as f:
             raw = f.read()
         if r["kind"] == "raw":
+            turned = analyze.raw_orientation(raw)
             raw = analyze.raw_preview(path, raw) or b""
         if r["kind"] != "other":
             with Image.open(io.BytesIO(raw)) as head:
                 orientation = head.getexif().get(274, 1)
+            if r["kind"] == "raw" and turned:
+                orientation = turned
             img, _ = analyze.djpeg(raw, "1/2" if max(r["width"], r["height"]) > 3000 else "1/1")
             img = img or analyze.pillow_strict(raw)
             img = ImageOps.exif_transpose(analyze._with_orientation(img, orientation))

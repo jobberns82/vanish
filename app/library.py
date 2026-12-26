@@ -34,6 +34,8 @@ with lock, db:
         sha TEXT, hash TEXT, sharp REAL, taken REAL, preview INTEGER, approved INTEGER DEFAULT 0)""")
     db.execute("""CREATE TABLE IF NOT EXISTS trash(
         id INTEGER PRIMARY KEY, origin TEXT, stored TEXT, size INTEGER, deleted REAL, meta TEXT)""")
+    if "rev" not in [c["name"] for c in db.execute("PRAGMA table_info(files)")]:
+        db.execute("ALTER TABLE files ADD COLUMN rev INTEGER DEFAULT 0")
     db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
 
 
@@ -222,7 +224,7 @@ def _store(r, p, st, res):
                       approved=CASE WHEN files.sha=excluded.sha THEN files.approved ELSE 0 END""",
                    (r, st.st_size, st.st_mtime, analyze.VERSION, analyze.kind_of(p), res["status"],
                     json.dumps(res["reasons"]), res["width"], res["height"], res["sha"],
-                    res["hash"], res["sharp"], res["taken"] or st.st_mtime, res["preview"]))
+                    res["hash"], res["sharp"], res["taken"], res["preview"]))
 
 
 # ---------------------------------------------------------------- overzicht
@@ -242,8 +244,8 @@ def items():
         status = 0 if r["approved"] else r["status"]
         out.append({"id": r["id"], "path": r["path"], "size": r["size"], "kind": r["kind"],
                     "status": status, "reasons": json.loads(r["reasons"]), "w": r["width"],
-                    "h": r["height"], "sharp": r["sharp"], "taken": r["taken"],
-                    "preview": r["preview"], "thumb": os.path.exists(thumb_path(r["path"])), "approved": r["approved"], "v": int(r["mtime"]),
+                    "h": r["height"], "sharp": r["sharp"], "taken": r["taken"] or r["mtime"], "dated": bool(r["taken"]),
+                    "preview": r["preview"], "thumb": os.path.exists(thumb_path(r["path"])), "approved": r["approved"], "v": f'{int(r["mtime"])}-{r["rev"]}',
                     "pair": [x["id"] for x in stems[pair_key(r["path"])]
                              if x["id"] != r["id"] and x["kind"] != r["kind"]]})
     return out
