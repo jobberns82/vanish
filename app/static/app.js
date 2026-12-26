@@ -139,7 +139,31 @@ function slider(label, key, min, max, step, fallback, show) {
   return [el('span', {}, label), r, out];
 }
 
+/* Grote lijsten in stukken tekenen terwijl je scrolt: alles blijft op een pagina. */
+let watcher, drawn = 0, drawnFor = '';
+function fill(box, things, make, step) {
+  let next = 0;
+  const end = el(box.tagName === 'TBODY' ? 'tr' : 'div', { className: 'more' });
+  const add = upto => {
+    end.before(...things.slice(next, upto).map(make));
+    next = Math.min(upto, things.length);
+    drawn = next;
+    if (next >= things.length) { watcher.disconnect(); end.remove(); }
+  };
+  box.append(end);
+  watcher = new IntersectionObserver(seen => {
+    if (!seen[0].isIntersecting) return;
+    add(next + step);
+    if (end.isConnected) { watcher.unobserve(end); watcher.observe(end); }
+  }, { rootMargin: '1200px' });
+  // na verwijderen of draaien op dezelfde plek blijven
+  add(Math.max(step, drawnFor === tab ? drawn : 0));
+  drawnFor = tab;
+  if (end.isConnected) watcher.observe(end);
+}
+
 function render() {
+  watcher?.disconnect();
   $('#tabs').replaceChildren(...TABS.map(([k, label]) => el('button', {
     className: k === tab ? 'on' : '',
     onclick: () => { tab = k; renameIds = []; selected.clear(); lastClick = null; render(); }
@@ -167,7 +191,9 @@ function render() {
     tools.append(el('span', { className: 'grow' }),
       el('span', {}, `${items.length} ${items.length === 1 ? 'foto' : 'foto\'s'} · ${bytes(items.reduce((s, i) => s + i.size, 0))}`),
       el('button', { onclick: () => { order.forEach(id => selected.add(id)); mark(); } }, 'Alles selecteren'));
-    content.append(el('div', { className: 'card grid' }, ...items.map(i => tile(i))));
+    const grid = el('div', { className: 'card grid' });
+    content.append(grid);
+    fill(grid, items, i => tile(i), 200);
   } else {
     empty(data.items.length ? 'Niets gevonden' : 'Nog geen scan. Kies Scannen en selecteer een map.');
   }
@@ -178,16 +204,16 @@ const empty = text => $('#content').append(el('div', { className: 'card empty' }
 function renderGroups(groups) {
   if (groups.length) {
     const card = el('div', { className: 'card' });
-    for (const g of groups) {
-      const items = g.map(id => byId.get(id)).filter(Boolean);
-      order.push(...g);
-      card.append(el('section', { className: 'group' },
-        el('header', {}, `${items.length} ${tab === 'exact' ? 'identieke' : 'gelijkende'} foto's · ${date(items[0].taken)}`),
-        el('div', { className: 'grid' }, ...items.map((i, n) => tile(i, n === 0)))));
-    }
+    order = groups.flat();
     $('#tools').append(el('span', {}, `${groups.length} ${groups.length === 1 ? 'groep' : 'groepen'}`), el('span', { className: 'grow' }),
       el('button', { onclick: () => { selected = new Set(groups.flatMap(g => g.slice(1))); mark(); } }, 'Selecteer alles behalve Houden'));
     $('#content').append(card);
+    fill(card, groups, g => {
+      const items = g.map(id => byId.get(id)).filter(Boolean);
+      return el('section', { className: 'group' },
+        el('header', {}, `${items.length} ${tab === 'exact' ? 'identieke' : 'gelijkende'} foto's · ${date(items[0].taken)}`),
+        el('div', { className: 'grid' }, ...items.map((i, n) => tile(i, n === 0))));
+    }, 50);
   } else empty('Niets gevonden');
   renderBar();
 }
@@ -198,13 +224,14 @@ function renderTrash() {
   $('#tools').append(el('span', {}, `${data.trash.length} bestanden · ${bytes(data.trash.reduce((s, t) => s + t.size, 0))}`),
     el('span', { className: 'grow' }),
     el('button', { onclick: () => { order.forEach(id => selected.add(id)); mark(); } }, 'Alles selecteren'));
-  const rows = data.trash.map(t => {
+  const body = el('tbody');
+  $('#content').append(el('div', { className: 'card' }, el('table', {}, body)));
+  fill(body, data.trash, t => {
     const tr = el('tr', { className: selected.has(t.id) ? 'sel' : '', onclick: e => toggle(t.id, e.shiftKey) },
       el('td', {}, t.path), el('td', {}, bytes(t.size)), el('td', {}, date(t.deleted)));
     tr.dataset.id = t.id;
     return tr;
-  });
-  $('#content').append(el('div', { className: 'card' }, el('table', {}, el('tbody', {}, ...rows))));
+  }, 300);
   renderBar();
 }
 
@@ -235,8 +262,9 @@ async function renderRename() {
   content.replaceChildren();
   if (notes.length) content.append(el('p', { className: 'note', title: p.undated.slice(0, 40).join('\n') }, notes.join(' ')));
   if (!total) return empty('Niets te hernoemen');
-  const rows = p.groups.flat().map(([a, b]) => el('tr', {}, el('td', {}, a), el('td', {}, '→ ' + b)));
-  content.append(el('div', { className: 'card' }, el('table', { className: 'plan' }, el('tbody', {}, ...rows))));
+  const body = el('tbody');
+  content.append(el('div', { className: 'card' }, el('table', { className: 'plan' }, body)));
+  fill(body, p.groups.flat(), ([a, b]) => el('tr', {}, el('td', {}, a), el('td', {}, '→ ' + b)), 300);
 }
 
 function turn(ids, turns) {
@@ -310,7 +338,8 @@ let withPair = false;
 async function toTrash(ids) {
   // bij een groep nooit ongemerkt alle exemplaren weggooien
   if (data.groups[tab]) {
-    const all = data.groups[tab].filter(g => g.every(id => ids.includes(id))).length;
+    const chosen = new Set(ids);
+    const all = data.groups[tab].filter(g => g.every(id => chosen.has(id))).length;
     if (all && !await ask(`Van ${all} groep(en) is elk exemplaar geselecteerd. Er blijft dan niets van over. Toch doorgaan?`, 'Doorgaan')) return;
   }
   if (busy) return;
@@ -431,7 +460,7 @@ async function poll() {
     $('#pbar').value = s.done;
     $('#pfile').textContent = s.current;
     // tussentijds tonen, maar niet verversen tijdens selecteren of bekijken
-    if (Date.now() - lastLoad > 8000 && !selected.size && !document.querySelector('dialog[open]')) {
+    if (Date.now() - lastLoad > Math.max(10000, data.items.length * 3) && !selected.size && !document.querySelector('dialog[open]')) {
       lastLoad = Date.now();
       await load();
     }

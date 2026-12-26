@@ -239,13 +239,16 @@ def items():
     stems = {}
     for r in rows:
         stems.setdefault(pair_key(r["path"]), []).append(r)
+    thumbs = set()
+    for _, _, names in os.walk(THUMBS):
+        thumbs.update(names)
     out = []
     for r in rows:
         status = 0 if r["approved"] else r["status"]
         out.append({"id": r["id"], "path": r["path"], "size": r["size"], "kind": r["kind"],
                     "status": status, "reasons": json.loads(r["reasons"]), "w": r["width"],
                     "h": r["height"], "sharp": r["sharp"], "taken": r["taken"] or r["mtime"], "dated": bool(r["taken"]),
-                    "preview": r["preview"], "thumb": os.path.exists(thumb_path(r["path"])), "approved": r["approved"], "v": f'{int(r["mtime"])}-{r["rev"]}',
+                    "preview": r["preview"], "thumb": os.path.basename(thumb_path(r["path"])) in thumbs, "approved": r["approved"], "v": f'{int(r["mtime"])}-{r["rev"]}',
                     "pair": [x["id"] for x in stems[pair_key(r["path"])]
                              if x["id"] != r["id"] and x["kind"] != r["kind"]]})
     return out
@@ -261,11 +264,15 @@ def best_first(r):
 _cache = (None, None)
 
 
+_grouping = threading.Lock()
+
+
 def groups():
     global _cache
-    with lock:
+    with _grouping:  # niet het databaseslot: miniaturen moeten door blijven laden
         stamp = db.total_changes
-        if _cache[0] != stamp:
+        stale = _cache[0] != stamp and not (state["running"] and _cache[1])
+        if stale:
             _cache = (stamp, _groups())
         return _cache[1]
 
@@ -288,13 +295,23 @@ def _groups():
         if len(uniq) < 2:
             continue
         bits = np.array([np.frombuffer(bytes.fromhex(r["hash"]), np.uint64) for r in uniq])
+        # Bij hooguit 12 verschillende bits van de 128 is minstens een van 13 stukken gelijk
+        single = np.unpackbits(bits.view(np.uint8), axis=1)
+        parts = [np.packbits(c, axis=1) for c in np.array_split(single, 13, axis=1)]
+        keys = [[p[i].tobytes() for p in parts] for i in range(len(uniq))]
+        buckets = [{} for _ in parts]
+        for i, own in enumerate(keys):
+            for bucket, key in zip(buckets, own):
+                bucket.setdefault(key, []).append(i)
         used = np.zeros(len(uniq), bool)
         order = sorted(range(len(uniq)), key=lambda i: best_first(uniq[i]))
         for i in order:
             if used[i]:
                 continue
-            dist = np.bitwise_count(bits ^ bits[i]).sum(axis=1, dtype=np.uint16)
-            near = [j for j in np.where(dist <= 12)[0] if not used[j]]
+            cand = np.unique(np.concatenate([b[k] for b, k in zip(buckets, keys[i])]))
+            cand = cand[~used[cand]]
+            dist = np.bitwise_count(bits[cand] ^ bits[i]).sum(axis=1, dtype=np.uint16)
+            near = cand[dist <= 12]
             used[near] = True
             if len(near) > 1:
                 g = sorted((uniq[j] for j in near), key=best_first)

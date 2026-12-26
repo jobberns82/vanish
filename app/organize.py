@@ -110,6 +110,21 @@ def plan(ids=None, by_month=False):
                 listings[folder] = []
         return listings[folder]
 
+    stems_on_disk, sidecar_files = {}, {}  # per map eenmalig opgebouwd
+
+    def existing_stems(folder):
+        if folder not in stems_on_disk:
+            stems_on_disk[folder] = {os.path.splitext(n)[0].split(".")[0].lower() for n in listing(folder)}
+        return stems_on_disk[folder]
+
+    def sidecars_of(folder):
+        if folder not in sidecar_files:
+            found = sidecar_files[folder] = {}
+            for n in listing(folder):
+                if n.lower().endswith(".xmp"):
+                    found.setdefault(n.lower()[:-4], []).append(n)
+        return sidecar_files[folder]
+
     groups, undated, stale, unchanged = [], [], 0, 0
     order = []
     for members in stems.values():
@@ -135,12 +150,9 @@ def plan(ids=None, by_month=False):
         folder, first = os.path.split(members[0]["path"])
         stem = os.path.splitext(first)[0]
         files = [os.path.basename(r["path"]) for r in members]
-        for name in listing(folder):
-            low = name.lower()
-            sidecar = low.endswith(".xmp") and (
-                low[:-4] in [f.lower() for f in files] or (together and low[:-4] == stem.lower()))
-            if sidecar:
-                files.append(name)
+        keys = [f.lower() for f in files] + ([stem.lower()] if together else [])
+        for key in dict.fromkeys(keys):
+            files += sidecars_of(folder).get(key, [])
 
         when = datetime.fromtimestamp(moment)
         base = when.strftime("%Y-%m-%d_%H-%M-%S")
@@ -157,7 +169,7 @@ def plan(ids=None, by_month=False):
             continue
 
         used = taken_names.setdefault(target, set())
-        existing = {os.path.splitext(n)[0].split(".")[0].lower() for n in listing(target)}
+        existing = existing_stems(target)
         new, n = base, 2
         while new.lower() in existing or new.lower() in used:
             new, n = f"{base}_{n}", n + 1

@@ -1,4 +1,5 @@
 """Webserver van Vanish."""
+import gzip
 import hashlib
 import hmac
 import io
@@ -14,7 +15,7 @@ import analyze
 import library as lib
 import organize
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -58,6 +59,10 @@ def guard():
 
 @app.after_request
 def headers(resp):
+    if (resp.mimetype == "application/json" and "gzip" in request.headers.get("Accept-Encoding", "")
+            and (resp.content_length or 0) > 4096):
+        resp.set_data(gzip.compress(resp.get_data(), 5))
+        resp.headers["Content-Encoding"] = "gzip"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
     return resp
