@@ -364,9 +364,15 @@ $('#logout').onclick = async () => { await api('logout', {}); location.reload();
     $('#loginbtn').textContent = 'Account aanmaken';
     $('#pass').placeholder = 'Wachtwoord (minimaal 8 tekens)';
     $('#pass').autocomplete = 'new-password';
+    $('#pass2').hidden = false;
+    $('#pass2').required = true;
   }
   $('#login form').onsubmit = async e => {
     e.preventDefault();
+    if (me.setup && $('#pass').value !== $('#pass2').value) {
+      $('#loginerr').textContent = 'Wachtwoorden zijn niet gelijk';
+      return;
+    }
     try {
       await api(me.setup ? 'setup' : 'login', { user: $('#user').value, password: $('#pass').value });
       location.reload();

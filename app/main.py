@@ -13,7 +13,7 @@ from PIL import Image, ImageOps
 import analyze
 import library as lib
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)

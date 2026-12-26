@@ -112,8 +112,19 @@ class Worker:
             self.proc = None
 
 
+def is_data(path):
+    """De eigen gegevensmap, ook als die binnen de gedeelde schijf staat."""
+    try:
+        return os.path.samefile(path, DATA)
+    except OSError:
+        return False
+
+
 def walk(folder):
     for base, dirs, names in os.walk(folder):
+        if is_data(base):
+            dirs[:] = []
+            continue
         dirs[:] = sorted(d for d in dirs if not d.startswith((".", "@", "$")))
         for name in sorted(names):
             if name.startswith("._"):
