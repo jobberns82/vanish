@@ -14,7 +14,7 @@ import analyze
 import library as lib
 import organize
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -131,7 +131,7 @@ def logout():
 
 @app.get("/api/status")
 def status():
-    return jsonify(lib.state)
+    return jsonify(**lib.state, job=lib.job)
 
 
 @app.get("/api/data")
@@ -154,6 +154,8 @@ def scan():
         folder = str(body().get("folder", ""))
         if not os.path.isdir(lib.full(folder)):
             abort(400)
+        if lib.job["running"]:
+            return jsonify(error="Er loopt al een actie"), 409
         lib.set_setting("folder", folder)
         return jsonify(ok=lib.start_scan(folder))
     except ValueError:
@@ -171,19 +173,31 @@ def cancel():
     return jsonify(ok=True)
 
 
+def background(label, fn, *args, changes_files=False):
+    message = None
+    if changes_files and lib.state["running"]:
+        message = "Wacht tot de scan klaar is"
+    else:
+        job = lib.start_job(label, fn, *args)
+        if job:
+            return jsonify(job=job)
+        message = "Er loopt al een actie"
+    return jsonify(error=message), 409
+
+
 @app.post("/api/trash")
 def trash():
-    return jsonify(lib.trash(ids(), bool(body().get("pair"))))
+    return background("Naar prullenbak", lib.trash, ids(), bool(body().get("pair")))
 
 
 @app.post("/api/restore")
 def restore():
-    return jsonify(lib.restore(ids()))
+    return background("Terugzetten", lib.restore, ids())
 
 
 @app.post("/api/purge")
 def purge():
-    return jsonify(lib.purge(ids()))
+    return background("Definitief wissen", lib.purge, ids())
 
 
 @app.post("/api/approve")
@@ -194,12 +208,7 @@ def approve():
 
 @app.post("/api/extract")
 def extract():
-    return jsonify(lib.extract(ids()))
-
-
-def idle():
-    if lib.state["running"]:
-        abort(app.response_class('{"error":"Wacht tot de scan klaar is"}', 409, mimetype="application/json"))
+    return background("JPEG redden", lib.extract, ids())
 
 
 def rename_args():
@@ -208,8 +217,7 @@ def rename_args():
 
 @app.post("/api/rotate")
 def rotate():
-    idle()
-    return jsonify(organize.rotate(ids(), int(body().get("turns", 1))))
+    return background("Draaien", organize.rotate, ids(), int(body().get("turns", 1)), changes_files=True)
 
 
 @app.post("/api/plan")
@@ -220,14 +228,12 @@ def plan():
 
 @app.post("/api/rename")
 def rename():
-    idle()
-    return jsonify(organize.rename(*rename_args()))
+    return background("Hernoemen", organize.rename, *rename_args(), changes_files=True)
 
 
 @app.post("/api/undo")
 def undo():
-    idle()
-    return jsonify(organize.undo())
+    return background("Ongedaan maken", organize.undo, changes_files=True)
 
 
 @app.get("/api/thumb/<int:file_id>")

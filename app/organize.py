@@ -42,7 +42,7 @@ def set_orientation(path, value, *extra):
 def rotate(ids, turns):
     """turns: aantal kwartslagen rechtsom (1, 2 of 3)."""
     done, failed = 0, []
-    for i in ids:
+    for i in lib.track(ids):
         r = lib.row(i)
         if not r:
             continue
@@ -207,7 +207,7 @@ def _move_group(pairs):
 
 def rename(ids=None, by_month=False):
     batch, done, failed = uuid.uuid4().hex, 0, []
-    for pairs in plan(ids, by_month)["groups"]:
+    for pairs in lib.track(plan(ids, by_month)["groups"]):
         try:
             _move_group(pairs)
         except (OSError, ValueError) as e:
@@ -231,7 +231,7 @@ def undo():
     with lib.lock:
         rows = lib.db.execute("SELECT * FROM renames WHERE batch=? ORDER BY id DESC", (batch,)).fetchall()
     done, failed = 0, []
-    for r in rows:
+    for r in lib.track(rows):
         try:
             _move(r["new"], r["old"])
             done += 1

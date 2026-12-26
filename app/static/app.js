@@ -67,8 +67,8 @@ let running = false;
 const TABS = [['bad', 'Kapot'], ['doubt', 'Twijfel'], ['exact', 'Duplicaten'], ['similar', 'Gelijkend'],
   ['small', 'Lage resolutie'], ['blur', 'Onscherp'], ['all', 'Alles'], ['rename', 'Hernoemen'], ['trash', 'Prullenbak']];
 
-const mp = i => i.w * i.h / 1e6;
-const limit = () => Number(store.get('mp', 2));
+const longEdge = i => Math.max(i.w, i.h);
+const limit = () => Number(store.get('edge', 800));
 const blurLimit = () => Number(store.get('blur', 60));
 const bytes = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.ceil(n / 1e3) + ' kB';
 const base = p => p.slice(p.lastIndexOf('/') + 1);
@@ -79,7 +79,7 @@ function list(name) {
   switch (name) {
     case 'bad': return it.filter(i => i.status === 2);
     case 'doubt': return it.filter(i => i.status === 1);
-    case 'small': return it.filter(i => i.status < 2 && i.w && mp(i) < limit()).sort((a, b) => mp(a) - mp(b));
+    case 'small': return it.filter(i => i.status < 2 && i.w && longEdge(i) < limit()).sort((a, b) => longEdge(a) - longEdge(b));
     case 'blur': return it.filter(i => i.status < 2 && i.sharp !== null && i.sharp < blurLimit()).sort((a, b) => a.sharp - b.sharp);
     default: return it;
   }
@@ -100,7 +100,7 @@ function tile(i, keep) {
   const img = i.thumb ? el('img', { loading: 'lazy', alt: '', src: `/api/thumb/${i.id}?v=${i.v}` }) : el('span', {}, 'Geen beeld');
   const zoom = el('button', { className: 'icon zoom', title: 'Bekijken', onclick: e => { e.stopPropagation(); view(i.id); } }, icon('zoom'));
   pic.append(img, zoom, i.kind === 'raw' ? el('span', { className: 'tag' }, i.pair.length ? 'RAW+JPEG' : 'RAW') : '');
-  let text = `${i.w ? mp(i).toFixed(1) + ' MP · ' : ''}${bytes(i.size)}`, cls = 'sub';
+  let text = `${i.w ? i.w + ' × ' + i.h + ' · ' : ''}${bytes(i.size)}`, cls = 'sub';
   if (i.status && (tab === 'bad' || tab === 'doubt' || tab === 'all')) {
     text = (i.preview ? 'JPEG te redden · ' : '') + i.reasons.join(', ');
     cls += i.status === 2 ? ' bad' : ' warn';
@@ -157,11 +157,15 @@ function render() {
 
   const items = list(tab);
   order = items.map(i => i.id);
-  if (tab === 'small') tools.append(...slider('Kleiner dan', 'mp', 0.1, 24, 0.1, 2, v => v.toFixed(1) + ' MP'));
+  if (tab === 'small') {
+    const n = el('input', { type: 'number', min: 1, step: 100, value: limit(), ariaLabel: 'Lange rand in pixels' });
+    n.onchange = () => { if (Number(n.value) > 0) store.set('edge', Math.round(n.value)); selected.clear(); render(); };
+    tools.append(el('span', {}, 'Lange rand kleiner dan'), n, el('span', {}, 'px'));
+  }
   if (tab === 'blur') tools.append(...slider('Gevoeligheid', 'blur', 5, 400, 5, 60, v => String(v)));
   if (items.length) {
     tools.append(el('span', { className: 'grow' }),
-      el('span', {}, `${items.length} foto's · ${bytes(items.reduce((s, i) => s + i.size, 0))}`),
+      el('span', {}, `${items.length} ${items.length === 1 ? 'foto' : 'foto\'s'} · ${bytes(items.reduce((s, i) => s + i.size, 0))}`),
       el('button', { onclick: () => { order.forEach(id => selected.add(id)); mark(); } }, 'Alles selecteren'));
     content.append(el('div', { className: 'card grid' }, ...items.map(i => tile(i))));
   } else {
@@ -253,12 +257,53 @@ function ask(text, yes) {
 $('#yes').onclick = () => $('#ask').close('yes');
 $('#no').onclick = () => $('#ask').close();
 
+const nl = n => n.toLocaleString('nl-NL');
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+let busy = false, hideTimer;
+
+function showJob(job, finished) {
+  const box = $('#job');
+  clearTimeout(hideTimer);
+  box.hidden = false;
+  $('#jlabel').textContent = finished ? `${job.label}: klaar` : job.label;
+  $('#jcount').textContent = job.total ? `${nl(job.done)} van ${nl(job.total)} (${Math.floor(job.done / job.total * 100)}%)` : 'Voorbereiden';
+  const bar = $('#jbar');
+  if (job.total) { bar.max = job.total; bar.value = job.done; }
+  else bar.removeAttribute('value');
+}
+
+// volgt een actie op de server tot die klaar is, ook na het verversen van de pagina
+async function follow(id) {
+  busy = true;
+  renderBar();
+  const started = Date.now();
+  let job, shown = false;
+  for (;;) {
+    try { job = (await api('status')).job; } catch { await sleep(1500); continue; }
+    if (job.id !== id || !job.running) break;
+    if (Date.now() - started > 400) { shown = true; showJob(job); }
+    await sleep(400);
+  }
+  if (shown) $('#jlabel').textContent = `${job.label}: overzicht bijwerken`;
+  await load();
+  busy = false;
+  renderBar();
+  if (shown) {
+    showJob(job, true);
+    hideTimer = setTimeout(() => $('#job').hidden = true, 2500);
+  }
+  const failed = job.result?.failed;
+  if (failed?.length) await ask(`Niet gelukt (${failed.length}):\n` + failed.slice(0, 8).join('\n'), 'Sluiten');
+}
+
 async function action(path, body) {
   try {
-    const r = await api(path, body);
-    if (r.failed && r.failed.length) await ask('Niet gelukt:\n' + r.failed.slice(0, 8).join('\n'), 'Sluiten');
-  } catch (e) { await ask(e.message, 'Sluiten'); }
-  await load();
+    const { job } = await api(path, body);
+    await follow(job);
+  } catch (e) {
+    await ask(e.message, 'Sluiten');
+    await load();
+  }
 }
 
 let withPair = false;
@@ -268,13 +313,14 @@ async function toTrash(ids) {
     const all = data.groups[tab].filter(g => g.every(id => ids.includes(id))).length;
     if (all && !await ask(`Van ${all} groep(en) is elk exemplaar geselecteerd. Er blijft dan niets van over. Toch doorgaan?`, 'Doorgaan')) return;
   }
+  if (busy) return;
   ids.forEach(id => selected.delete(id));
   await action('trash', { ids, pair: withPair });
 }
 
 function renderBar() {
   const bar = $('#bar'), ids = [...selected];
-  bar.hidden = !ids.length;
+  bar.hidden = busy || !ids.length;
   bar.replaceChildren();
   if (!ids.length) { withPair = false; return; }
   const b = (text, fn, cls = '') => el('button', { className: cls, onclick: fn }, text);
@@ -408,6 +454,8 @@ $('#logout').onclick = async () => { await api('logout', {}); location.reload();
     $('#app').hidden = false;
     await load();
     poll();
+    const { job } = await api('status');
+    if (job.running) follow(job.id);
     return;
   }
   $('#login').hidden = false;

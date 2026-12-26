@@ -304,6 +304,37 @@ def _groups():
 
 # ---------------------------------------------------------------- acties
 
+job = {"id": 0, "running": False, "label": "", "done": 0, "total": 0, "result": None}
+
+
+def start_job(label, fn, *args):
+    """Voert een actie op de achtergrond uit; er loopt er hooguit een tegelijk."""
+    with lock:
+        if job["running"]:
+            return None
+        job.update(id=job["id"] + 1, running=True, label=label, done=0, total=0, result=None)
+        current = job["id"]
+
+    def run():
+        try:
+            job["result"] = fn(*args)
+        except Exception as e:
+            job["result"] = {"failed": [str(e)]}
+        finally:
+            job["running"] = False
+
+    threading.Thread(target=run).start()
+    return current
+
+
+def track(things):
+    """Telt mee hoe ver de lopende actie is."""
+    things = list(things)
+    job.update(done=0, total=len(things))
+    for thing in things:
+        yield thing
+        job["done"] += 1
+
 def row(file_id):
     with lock:
         return db.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
@@ -331,16 +362,21 @@ def give_owner(path, like):
         pass
 
 
-def sidecars(path):
+def sidecars(path, listings=None):
     stem = os.path.splitext(path)[0]
     folder = os.path.dirname(path)
     name = os.path.basename(path).lower()
     base = os.path.basename(stem).lower()
-    partners = [n for n in os.listdir(folder)
+    # een map met duizenden foto's niet voor elk bestand opnieuw inlezen
+    listings = {} if listings is None else listings
+    if folder not in listings:
+        listings[folder] = os.listdir(folder)
+    names = listings[folder]
+    partners = [n for n in names
                 if os.path.splitext(n)[0].lower() == base and n.lower() != name
                 and os.path.splitext(n)[1].lower() in analyze.ALL_EXT]
     found = []
-    for n in os.listdir(folder):
+    for n in names:
         low = n.lower()
         if low == name + ".xmp" or (low == base + ".xmp" and not partners):
             found.append(os.path.join(folder, n))
@@ -380,15 +416,15 @@ def trash(ids, with_pair):
         for it in items():
             if it["id"] in wanted:
                 wanted.update(it["pair"])
-    moved, failed = 0, []
-    for file_id in wanted:
+    moved, failed, listings = 0, [], {}
+    for file_id in track(wanted):
         r = row(file_id)
         if not r:
             continue
         try:
             path = full(r["path"])
             if os.path.exists(path):
-                extra = sidecars(path)
+                extra = [s for s in sidecars(path, listings) if os.path.exists(s)]
                 _move_to_trash(path, json.dumps(dict(r)))
                 moved += 1
                 for s in extra:
@@ -409,7 +445,7 @@ def trash_list():
 
 def restore(ids):
     done, failed = 0, []
-    for i in ids:
+    for i in track(ids):
         with lock:
             t = db.execute("SELECT * FROM trash WHERE id=?", (i,)).fetchone()
         if not t:
@@ -438,7 +474,7 @@ def restore(ids):
 def purge(ids):
     """Definitief wissen; alleen wat in de prullenbak staat."""
     done, failed = 0, []
-    for i in ids:
+    for i in track(ids):
         with lock:
             t = db.execute("SELECT * FROM trash WHERE id=?", (i,)).fetchone()
         if not t:
@@ -471,7 +507,7 @@ def _rmdir(path):
 def extract(ids):
     """Haalt de ingebouwde JPEG uit een RAW en zet die ernaast."""
     done, failed = 0, []
-    for i in ids:
+    for i in track(ids):
         r = row(i)
         if not r or r["kind"] != "raw":
             continue
