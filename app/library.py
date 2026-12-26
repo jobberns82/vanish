@@ -1,0 +1,492 @@
+"""Index van de collectie, scannen, groepen en prullenbak."""
+import errno
+import hashlib
+import json
+import multiprocessing as mp
+import os
+import queue
+import shutil
+import sqlite3
+import threading
+import time
+import uuid
+
+import numpy as np
+
+import analyze
+
+ROOT = os.path.realpath(os.environ.get("PHOTOS_DIR", "/photos"))
+DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
+THUMBS = os.path.join(DATA, "thumbs")
+TRASH = ".vanish-trash"
+TIMEOUT = 180
+
+os.makedirs(THUMBS, exist_ok=True)
+db = sqlite3.connect(os.path.join(DATA, "vanish.db"), check_same_thread=False)
+db.row_factory = sqlite3.Row
+lock = threading.RLock()
+
+with lock, db:
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("""CREATE TABLE IF NOT EXISTS files(
+        id INTEGER PRIMARY KEY, path TEXT UNIQUE, size INTEGER, mtime REAL, version INTEGER,
+        kind TEXT, status INTEGER, reasons TEXT, width INTEGER, height INTEGER,
+        sha TEXT, hash TEXT, sharp REAL, taken REAL, preview INTEGER, approved INTEGER DEFAULT 0)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS trash(
+        id INTEGER PRIMARY KEY, origin TEXT, stored TEXT, size INTEGER, deleted REAL, meta TEXT)""")
+    db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
+
+
+def get_setting(key, default=None):
+    with lock:
+        row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(key, value):
+    with lock, db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, value))
+
+
+def full(rel):
+    """Absoluut pad binnen de fotomap; weigert alles daarbuiten."""
+    p = os.path.realpath(os.path.join(ROOT, rel))
+    if p != ROOT and not p.startswith(ROOT + os.sep):
+        raise ValueError("Pad buiten de fotomap")
+    return p
+
+
+def rel(path):
+    return os.path.relpath(path, ROOT)
+
+
+def thumb_path(relpath):
+    h = hashlib.sha1(relpath.encode("utf-8", "surrogateescape")).hexdigest()
+    return os.path.join(THUMBS, h[:2], h + ".jpg")
+
+
+def printable(s):
+    try:
+        s.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+# ---------------------------------------------------------------- scannen
+
+state = {"running": False, "total": 0, "done": 0, "current": "", "skipped": 0,
+         "error": "", "finished": float(get_setting("finished", 0))}
+cancel = threading.Event()
+
+
+class Worker:
+    def __init__(self):
+        self.ctx = mp.get_context("spawn")
+        self.proc = None
+
+    def start(self):
+        self.conn, child = self.ctx.Pipe()
+        self.proc = self.ctx.Process(target=analyze.worker, args=(child,), daemon=True)
+        self.proc.start()
+        child.close()
+
+    def run(self, job):
+        if self.proc is None or not self.proc.is_alive():
+            self.start()
+        try:
+            self.conn.send(job)
+            if self.conn.poll(TIMEOUT):
+                return self.conn.recv()
+        except (EOFError, OSError):
+            pass
+        self.stop()
+        return {"status": 2, "reasons": ["Lezer liep vast op dit bestand"], "width": 0,
+                "height": 0, "sha": None, "hash": None, "sharp": None,
+                "taken": None, "preview": 0}
+
+    def stop(self):
+        if self.proc is not None:
+            self.proc.kill()
+            self.proc.join(5)
+            self.proc = None
+
+
+def walk(folder):
+    for base, dirs, names in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "@", "$")))
+        for name in sorted(names):
+            if name.startswith("._"):
+                continue
+            if os.path.splitext(name)[1].lower() in analyze.ALL_EXT:
+                p = os.path.join(base, name)
+                if not os.path.islink(p):
+                    yield p
+
+
+def start_scan(folder):
+    with lock:
+        if state["running"]:
+            return False
+        state.update(running=True, total=0, done=0, current="", skipped=0, error="")
+    cancel.clear()
+    threading.Thread(target=_scan, args=(full(folder),), daemon=True).start()
+    return True
+
+
+def _scan(folder):
+    try:
+        with lock:
+            known = {r["path"]: (r["size"], r["mtime"], r["version"])
+                     for r in db.execute("SELECT path,size,mtime,version FROM files")}
+        jobs, seen = queue.Queue(), set()
+        for p in walk(folder):
+            if cancel.is_set():
+                return
+            r = rel(p)
+            if not printable(r):
+                state["skipped"] += 1
+                continue
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            seen.add(r)
+            state["total"] += 1
+            if known.get(r) == (st.st_size, st.st_mtime, analyze.VERSION):
+                state["done"] += 1
+            else:
+                jobs.put((r, p, st))
+
+        def consume():
+            w = Worker()
+            try:
+                while not cancel.is_set():
+                    try:
+                        r, p, st = jobs.get_nowait()
+                    except queue.Empty:
+                        return
+                    state["current"] = r
+                    res = w.run((p, thumb_path(r)))
+                    if "error" in res:
+                        state["skipped"] += 1
+                    else:
+                        _store(r, p, st, res)
+                    state["done"] += 1
+            finally:
+                w.stop()
+
+        count = int(os.environ.get("WORKERS", 0)) or max(1, min(6, (os.cpu_count() or 2) - 1))
+        threads = [threading.Thread(target=consume) for _ in range(count)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        if not cancel.is_set():
+            prefix = "" if folder == ROOT else rel(folder) + os.sep
+            with lock, db:
+                for r in known:
+                    if r.startswith(prefix) and r not in seen and not os.path.exists(os.path.join(ROOT, r)):
+                        db.execute("DELETE FROM files WHERE path=?", (r,))
+            state["finished"] = time.time()
+            set_setting("finished", str(state["finished"]))
+    except Exception as e:
+        state["error"] = str(e)
+    finally:
+        state.update(running=False, current="")
+
+
+def _store(r, p, st, res):
+    with lock, db:
+        if not os.path.exists(p):
+            return  # intussen verplaatst
+        db.execute("""INSERT INTO files(path,size,mtime,version,kind,status,reasons,width,height,
+                      sha,hash,sharp,taken,preview,approved) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)
+                      ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime,
+                      version=excluded.version, status=excluded.status, reasons=excluded.reasons,
+                      width=excluded.width, height=excluded.height, sha=excluded.sha,
+                      hash=excluded.hash, sharp=excluded.sharp, taken=excluded.taken,
+                      preview=excluded.preview,
+                      approved=CASE WHEN files.sha=excluded.sha THEN files.approved ELSE 0 END""",
+                   (r, st.st_size, st.st_mtime, analyze.VERSION, analyze.kind_of(p), res["status"],
+                    json.dumps(res["reasons"]), res["width"], res["height"], res["sha"],
+                    res["hash"], res["sharp"], res["taken"] or st.st_mtime, res["preview"]))
+
+
+# ---------------------------------------------------------------- overzicht
+
+def pair_key(path):
+    return os.path.splitext(path)[0].lower()
+
+
+def items():
+    with lock:
+        rows = db.execute("SELECT * FROM files ORDER BY path").fetchall()
+    stems = {}
+    for r in rows:
+        stems.setdefault(pair_key(r["path"]), []).append(r)
+    out = []
+    for r in rows:
+        status = 0 if r["approved"] else r["status"]
+        out.append({"id": r["id"], "path": r["path"], "size": r["size"], "kind": r["kind"],
+                    "status": status, "reasons": json.loads(r["reasons"]), "w": r["width"],
+                    "h": r["height"], "sharp": r["sharp"], "taken": r["taken"],
+                    "preview": r["preview"], "thumb": os.path.exists(thumb_path(r["path"])), "approved": r["approved"], "v": int(r["mtime"]),
+                    "pair": [x["id"] for x in stems[pair_key(r["path"])]
+                             if x["id"] != r["id"] and x["kind"] != r["kind"]]})
+    return out
+
+
+def best_first(r):
+    """Volgorde binnen een groep: de eerste is het voorstel om te houden."""
+    copy_name = any(t in os.path.basename(r["path"]).lower() for t in ("copy", "kopie", "(1)", "(2)"))
+    return (r["status"], -(r["width"] * r["height"]), -(r["sharp"] or 0), -r["size"],
+            copy_name, len(r["path"]), r["path"])
+
+
+_cache = (None, None)
+
+
+def groups():
+    global _cache
+    with lock:
+        stamp = db.total_changes
+        if _cache[0] != stamp:
+            _cache = (stamp, _groups())
+        return _cache[1]
+
+
+def _groups():
+    with lock:
+        rows = db.execute("SELECT * FROM files WHERE status<2 OR approved=1").fetchall()
+    by_sha = {}
+    for r in rows:
+        if r["sha"]:
+            by_sha.setdefault(r["sha"], []).append(r)
+    exact = [[r["id"] for r in sorted(g, key=best_first)] for g in by_sha.values() if len(g) > 1]
+
+    # Gelijkend: alleen binnen hetzelfde type, exacte kopieën tellen één keer
+    similar = []
+    for kind in ("jpeg", "raw", "other"):
+        uniq = [sorted(g, key=best_first)[0] for g in by_sha.values()]
+        uniq = [r for r in uniq if r["kind"] == kind and r["hash"]
+                and 4 < bin(int(r["hash"], 16)).count("1") < 124]  # egale beelden zeggen niets
+        if len(uniq) < 2:
+            continue
+        bits = np.array([np.frombuffer(bytes.fromhex(r["hash"]), np.uint64) for r in uniq])
+        used = np.zeros(len(uniq), bool)
+        order = sorted(range(len(uniq)), key=lambda i: best_first(uniq[i]))
+        for i in order:
+            if used[i]:
+                continue
+            dist = np.bitwise_count(bits ^ bits[i]).sum(axis=1, dtype=np.uint16)
+            near = [j for j in np.where(dist <= 12)[0] if not used[j]]
+            used[near] = True
+            if len(near) > 1:
+                g = sorted((uniq[j] for j in near), key=best_first)
+                similar.append([r["id"] for r in g])
+    return {"exact": exact, "similar": similar}
+
+
+# ---------------------------------------------------------------- acties
+
+def row(file_id):
+    with lock:
+        return db.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
+
+
+def approve(ids, value):
+    with lock, db:
+        db.executemany("UPDATE files SET approved=? WHERE id=?", [(int(value), i) for i in ids])
+
+
+def mount_root(path):
+    """Hoogste map op dezelfde schijf, zodat verplaatsen direct gaat."""
+    d = os.path.dirname(path)
+    dev = os.stat(d).st_dev
+    while d != ROOT and os.stat(os.path.dirname(d)).st_dev == dev:
+        d = os.path.dirname(d)
+    return d
+
+
+def give_owner(path, like):
+    try:
+        st = os.stat(like)
+        os.chown(path, st.st_uid, st.st_gid)
+    except OSError:
+        pass
+
+
+def sidecars(path):
+    stem = os.path.splitext(path)[0]
+    folder = os.path.dirname(path)
+    name = os.path.basename(path).lower()
+    base = os.path.basename(stem).lower()
+    partners = [n for n in os.listdir(folder)
+                if os.path.splitext(n)[0].lower() == base and n.lower() != name
+                and os.path.splitext(n)[1].lower() in analyze.ALL_EXT]
+    found = []
+    for n in os.listdir(folder):
+        low = n.lower()
+        if low == name + ".xmp" or (low == base + ".xmp" and not partners):
+            found.append(os.path.join(folder, n))
+    return found
+
+
+def _move_to_trash(path, meta):
+    base = mount_root(path)
+    folder = os.path.join(base, TRASH, uuid.uuid4().hex)
+    os.makedirs(folder)
+    give_owner(os.path.join(base, TRASH), base)
+    give_owner(folder, base)
+    target = os.path.join(folder, os.path.basename(path))
+    size = os.path.getsize(path)
+    with lock, db:
+        try:
+            os.rename(path, target)
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+            # aparte koppeling op dezelfde schijf: prullenbak naast het bestand
+            _rmdir(folder)
+            base = os.path.dirname(path)
+            folder = os.path.join(base, TRASH, uuid.uuid4().hex)
+            os.makedirs(folder)
+            give_owner(os.path.join(base, TRASH), base)
+            give_owner(folder, base)
+            target = os.path.join(folder, os.path.basename(path))
+            os.rename(path, target)
+        db.execute("INSERT INTO trash(origin,stored,size,deleted,meta) VALUES(?,?,?,?,?)",
+                   (rel(path), rel(target), size, time.time(), meta))
+
+
+def trash(ids, with_pair):
+    wanted = set(ids)
+    if with_pair:
+        for it in items():
+            if it["id"] in wanted:
+                wanted.update(it["pair"])
+    moved, failed = 0, []
+    for file_id in wanted:
+        r = row(file_id)
+        if not r:
+            continue
+        try:
+            path = full(r["path"])
+            if os.path.exists(path):
+                extra = sidecars(path)
+                _move_to_trash(path, json.dumps(dict(r)))
+                moved += 1
+                for s in extra:
+                    _move_to_trash(s, "")
+            with lock, db:
+                db.execute("DELETE FROM files WHERE id=?", (file_id,))
+        except OSError as e:
+            failed.append(f'{r["path"]}: {e.strerror}')
+    return {"moved": moved, "failed": failed}
+
+
+def trash_list():
+    with lock:
+        rows = db.execute("SELECT * FROM trash ORDER BY deleted DESC, id DESC").fetchall()
+    return [{"id": r["id"], "path": r["origin"], "size": r["size"], "deleted": r["deleted"]}
+            for r in rows]
+
+
+def restore(ids):
+    done, failed = 0, []
+    for i in ids:
+        with lock:
+            t = db.execute("SELECT * FROM trash WHERE id=?", (i,)).fetchone()
+        if not t:
+            continue
+        try:
+            src, dst = full(t["stored"]), full(t["origin"])
+            if os.path.exists(dst):
+                failed.append(f'{t["origin"]}: er staat al een bestand op deze plek')
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.rename(src, dst)
+            _rmdir(os.path.dirname(src))
+            with lock, db:
+                db.execute("DELETE FROM trash WHERE id=?", (i,))
+                if t["meta"]:
+                    m = json.loads(t["meta"])
+                    m.pop("id", None)
+                    db.execute(f'INSERT OR REPLACE INTO files({",".join(m)}) VALUES({",".join("?" * len(m))})',
+                               list(m.values()))
+            done += 1
+        except OSError as e:
+            failed.append(f'{t["origin"]}: {e.strerror}')
+    return {"restored": done, "failed": failed}
+
+
+def purge(ids):
+    """Definitief wissen; alleen wat in de prullenbak staat."""
+    done, failed = 0, []
+    for i in ids:
+        with lock:
+            t = db.execute("SELECT * FROM trash WHERE id=?", (i,)).fetchone()
+        if not t:
+            continue
+        try:
+            path = full(t["stored"])
+            if TRASH not in path.split(os.sep):
+                continue
+            if os.path.exists(path):
+                os.remove(path)
+            _rmdir(os.path.dirname(path))
+            thumb = thumb_path(t["origin"])
+            if os.path.exists(thumb) and not os.path.exists(full(t["origin"])):
+                os.remove(thumb)
+            with lock, db:
+                db.execute("DELETE FROM trash WHERE id=?", (i,))
+            done += 1
+        except OSError as e:
+            failed.append(f'{t["origin"]}: {e.strerror}')
+    return {"purged": done, "failed": failed}
+
+
+def _rmdir(path):
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
+def extract(ids):
+    """Haalt de ingebouwde JPEG uit een RAW en zet die ernaast."""
+    done, failed = 0, []
+    for i in ids:
+        r = row(i)
+        if not r or r["kind"] != "raw":
+            continue
+        try:
+            path = full(r["path"])
+            with open(path, "rb") as f:
+                jpg = analyze.raw_preview(path, f.read())
+            if not jpg:
+                failed.append(f'{r["path"]}: geen ingebouwde JPEG')
+                continue
+            stem = os.path.splitext(path)[0]
+            target, n = stem + "_preview.jpg", 2
+            while os.path.exists(target):
+                target, n = f"{stem}_preview_{n}.jpg", n + 1
+            with open(target, "xb") as f:
+                f.write(jpg)
+            give_owner(target, path)
+            st = os.stat(target)
+            _store(rel(target), target, st, analyze.analyze(target, thumb_path(rel(target))))
+            done += 1
+        except OSError as e:
+            failed.append(f'{r["path"]}: {e.strerror}')
+    return {"extracted": done, "failed": failed}
+
+
+def folders(relpath):
+    base = full(relpath)
+    with os.scandir(base) as it:
+        return sorted((e.name for e in it if e.is_dir(follow_symlinks=False)
+                       and not e.name.startswith((".", "@", "$")) and printable(e.name)),
+                      key=str.lower)

@@ -1,0 +1,13 @@
+name: vanish
+services:
+  vanish:
+    image: ghcr.io/jobberns82/vanish:latest
+    container_name: vanish
+    restart: unless-stopped
+    ports:
+      - "8120:8080"
+    volumes:
+      # map met foto's (links aanpassen)
+      - /mnt/SCHIJF/Fotos:/photos
+      # database en miniaturen
+      - /mnt/SCHIJF/appdata/vanish:/data

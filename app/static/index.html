@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Vanish</title>
+<link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<div id="login" hidden>
+  <form class="box">
+    <div class="brand"><img src="/static/logo.svg" alt=""><span>Vanish</span></div>
+    <input id="user" placeholder="Gebruikersnaam" autocomplete="username" required>
+    <input id="pass" type="password" placeholder="Wachtwoord" autocomplete="current-password" required>
+    <button class="primary" id="loginbtn">Inloggen</button>
+    <p class="error" id="loginerr"></p>
+  </form>
+  <div class="under"><span class="ver"></span><div class="theme"></div></div>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <div class="brand"><img src="/static/logo.svg" alt=""><span>Vanish</span></div>
+    <div class="right">
+      <button id="scan" class="primary">Scannen</button>
+      <button id="logout" class="icon" title="Uitloggen" aria-label="Uitloggen"></button>
+    </div>
+  </header>
+  <main>
+    <div id="progress" hidden>
+      <div><span id="ptext"></span><button id="cancel">Stoppen</button></div>
+      <progress id="pbar" max="1" value="0"></progress>
+      <small id="pfile"></small>
+    </div>
+    <nav id="tabs"></nav>
+    <div id="tools"></div>
+    <div id="content"></div>
+  </main>
+  <div id="bar" hidden></div>
+  <footer><span class="ver"></span><div class="theme"></div></footer>
+</div>
+
+<dialog id="picker">
+  <h2>Map kiezen</h2>
+  <div id="crumb"></div>
+  <ul id="dirs"></ul>
+  <div class="buttons"><button id="pcancel">Annuleren</button><button id="pstart" class="primary">Deze map scannen</button></div>
+</dialog>
+
+<dialog id="viewer">
+  <div class="vhead"><div><b id="vname"></b><small id="vmeta"></small></div><button id="vclose" class="icon" title="Sluiten (Esc)"></button></div>
+  <div class="vimg"><img id="vimg" alt=""></div>
+  <div class="vfoot" id="vfoot"></div>
+</dialog>
+
+<dialog id="ask">
+  <p id="asktext"></p>
+  <div class="buttons"><button id="no">Annuleren</button><button id="yes" class="primary">Ja</button></div>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

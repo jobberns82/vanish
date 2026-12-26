@@ -1,0 +1,240 @@
+"""Webserver van Vanish."""
+import hashlib
+import hmac
+import io
+import os
+import secrets
+import time
+from datetime import timedelta
+
+from flask import Flask, abort, jsonify, request, send_file, send_from_directory, session
+from PIL import Image, ImageOps
+
+import analyze
+import library as lib
+
+VERSION = "1.0.0"
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+app = Flask(__name__, static_folder=None)
+
+
+def secret_key():
+    key = lib.get_setting("secret")
+    if not key:
+        key = secrets.token_hex(32)
+        lib.set_setting("secret", key)
+    return key
+
+
+app.config.update(SECRET_KEY=secret_key(), SESSION_COOKIE_NAME="vanish",
+                  SESSION_COOKIE_SAMESITE="Strict", SESSION_COOKIE_HTTPONLY=True,
+                  PERMANENT_SESSION_LIFETIME=timedelta(days=30), MAX_CONTENT_LENGTH=4 * 1024 * 1024)
+
+PUBLIC = {"/", "/api/me", "/api/login", "/api/setup"}
+failures = []
+
+
+def hashed(password, salt):
+    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
+
+
+def logged_in():
+    user = lib.get_setting("user")
+    return bool(user) and session.get("user") == user
+
+
+@app.before_request
+def guard():
+    # eigen header verplicht bij wijzigingen: andere sites kunnen die niet meesturen
+    if request.method == "POST" and request.headers.get("X-Vanish") != "1":
+        abort(403)
+    if request.path in PUBLIC or request.path.startswith("/static/"):
+        return
+    if not logged_in():
+        abort(401)
+
+
+@app.after_request
+def headers(resp):
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    return resp
+
+
+def body():
+    return request.get_json(silent=True) or {}
+
+
+def ids():
+    return [int(i) for i in body().get("ids", [])]
+
+
+@app.get("/")
+def index():
+    return send_from_directory(STATIC, "index.html", max_age=0)
+
+
+@app.get("/static/<path:name>")
+def static_files(name):
+    return send_from_directory(STATIC, name, max_age=0)
+
+
+@app.get("/api/me")
+def me():
+    return jsonify(version=VERSION, setup=not lib.get_setting("user"), user=logged_in())
+
+
+def open_session(user):
+    session.clear()
+    session.permanent = True
+    session["user"] = user
+
+
+@app.post("/api/setup")
+def setup():
+    user, password = str(body().get("user", "")).strip(), str(body().get("password", ""))
+    with lib.lock:
+        if lib.get_setting("user"):
+            abort(403)
+        if not user or len(password) < 8:
+            return jsonify(error="Wachtwoord minimaal 8 tekens"), 400
+        salt = secrets.token_hex(16)
+        lib.set_setting("salt", salt)
+        lib.set_setting("password", hashed(password, salt))
+        lib.set_setting("user", user)
+    open_session(user)
+    return jsonify(ok=True)
+
+
+@app.post("/api/login")
+def login():
+    now = time.time()
+    failures[:] = [t for t in failures if now - t < 300]
+    if len(failures) >= 10:
+        return jsonify(error="Te veel pogingen, wacht 5 minuten"), 429
+    user, password = str(body().get("user", "")).strip(), str(body().get("password", ""))
+    salt, stored = lib.get_setting("salt"), lib.get_setting("password")
+    if salt and hmac.compare_digest(hashed(password, salt), stored) and user == lib.get_setting("user"):
+        open_session(user)
+        return jsonify(ok=True)
+    failures.append(now)
+    return jsonify(error="Onjuiste gegevens"), 401
+
+
+@app.post("/api/logout")
+def logout():
+    session.clear()
+    return jsonify(ok=True)
+
+
+@app.get("/api/status")
+def status():
+    return jsonify(lib.state)
+
+
+@app.get("/api/data")
+def data():
+    return jsonify(items=lib.items(), groups=lib.groups(), trash=lib.trash_list())
+
+
+@app.get("/api/folders")
+def folders():
+    try:
+        path = request.args.get("path", "")
+        return jsonify(folders=lib.folders(path))
+    except (ValueError, OSError):
+        abort(400)
+
+
+@app.post("/api/scan")
+def scan():
+    try:
+        folder = str(body().get("folder", ""))
+        if not os.path.isdir(lib.full(folder)):
+            abort(400)
+        lib.set_setting("folder", folder)
+        return jsonify(ok=lib.start_scan(folder))
+    except ValueError:
+        abort(400)
+
+
+@app.get("/api/folder")
+def folder():
+    return jsonify(folder=lib.get_setting("folder", ""))
+
+
+@app.post("/api/cancel")
+def cancel():
+    lib.cancel.set()
+    return jsonify(ok=True)
+
+
+@app.post("/api/trash")
+def trash():
+    return jsonify(lib.trash(ids(), bool(body().get("pair"))))
+
+
+@app.post("/api/restore")
+def restore():
+    return jsonify(lib.restore(ids()))
+
+
+@app.post("/api/purge")
+def purge():
+    return jsonify(lib.purge(ids()))
+
+
+@app.post("/api/approve")
+def approve():
+    lib.approve(ids(), body().get("value", True))
+    return jsonify(ok=True)
+
+
+@app.post("/api/extract")
+def extract():
+    return jsonify(lib.extract(ids()))
+
+
+@app.get("/api/thumb/<int:file_id>")
+def thumb(file_id):
+    r = lib.row(file_id)
+    if not r or not os.path.exists(lib.thumb_path(r["path"])):
+        abort(404)
+    return send_file(lib.thumb_path(r["path"]), mimetype="image/jpeg", max_age=86400)
+
+
+@app.get("/api/view/<int:file_id>")
+def view(file_id):
+    """Grote weergave, met de schade zoals die in het bestand zit."""
+    r = lib.row(file_id)
+    if not r:
+        abort(404)
+    try:
+        path = lib.full(r["path"])
+        with open(path, "rb") as f:
+            raw = f.read()
+        if r["kind"] == "raw":
+            raw = analyze.raw_preview(path, raw) or b""
+        if r["kind"] != "other":
+            with Image.open(io.BytesIO(raw)) as head:
+                orientation = head.getexif().get(274, 1)
+            img, _ = analyze.djpeg(raw, "1/2" if max(r["width"], r["height"]) > 3000 else "1/1")
+            img = img or analyze.pillow_strict(raw)
+            img = ImageOps.exif_transpose(analyze._with_orientation(img, orientation))
+        else:
+            img = Image.open(io.BytesIO(raw)).convert("RGB")
+        img.thumbnail((2400, 2400))
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=88)
+        out.seek(0)
+        return send_file(out, mimetype="image/jpeg", max_age=3600)
+    except Exception:
+        if os.path.exists(lib.thumb_path(r["path"])):
+            return send_file(lib.thumb_path(r["path"]), mimetype="image/jpeg")
+        abort(404)
+
+
+if __name__ == "__main__":
+    from waitress import serve
+    serve(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8080)), threads=8)
