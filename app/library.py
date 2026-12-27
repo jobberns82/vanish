@@ -275,7 +275,7 @@ def items():
 def best_first(r):
     """Volgorde binnen een groep: de eerste is het voorstel om te houden."""
     copy_name = any(t in os.path.basename(r["path"]).lower() for t in ("copy", "kopie", "(1)", "(2)"))
-    return (r["status"], -(r["width"] * r["height"]), -(r["sharp"] or 0), -r["size"],
+    return (0 if r["approved"] else r["status"], -(r["width"] * r["height"]), -(r["sharp"] or 0), -r["size"],
             copy_name, len(r["path"]), r["path"])
 
 
