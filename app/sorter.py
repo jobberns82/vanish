@@ -262,7 +262,7 @@ def plan():
 
     for day, _, members, phone, together in sorted(order, key=lambda o: (o[1], o[2][0]["path"])):
         folder, name = names[day]
-        target = os.path.join(mobile if phone else photos, day[:4], folder)
+        target = os.path.join(mobile if phone else photos, folder[:4], folder[5:7], folder)
         files = disk.with_sidecars(members, together)
         raws = {r["path"] for r in members if r["kind"] == "raw"}
         stems = {os.path.splitext(p)[0].lower() for p in raws}
@@ -273,7 +273,7 @@ def plan():
                                    (os.path.splitext(f)[0] in raws or os.path.splitext(low)[0] in stems))
             return os.path.join(target, "RAW") if is_raw else target
 
-        entry = days.setdefault(day, {"day": day, "name": name, "folder": folder, "photos": 0,
+        entry = days.setdefault(day, {"day": day, "name": name, "folder": f"{folder[:4]}/{folder[5:7]}/{folder}", "photos": 0,
                                       "mobile": 0, "moving": 0, "thumbs": []})
         entry["mobile" if phone else "photos"] += len(members)
         if len(entry["thumbs"]) < 4:
@@ -294,6 +294,5 @@ def plan():
 def sort():
     proposal = plan()
     photos, mobile = places()
-    stop = os.path.dirname(photos) if photos == mobile else photos
-    done, failed = organize.move_all("sorteren", proposal["groups"], stop or ".")
+    done, failed = organize.move_all("sorteren", proposal["groups"], (photos or ".", mobile))
     return {"sorted": done, "failed": failed}

@@ -243,7 +243,7 @@ def prune(folder, stop):
         path = os.path.dirname(path)
 
 
-def move_all(what, groups, stop=None):
+def move_all(what, groups, roots=()):
     """Voert een voorstel uit en onthoudt het, zodat het ongedaan kan."""
     batch, done, failed = uuid.uuid4().hex, 0, []
     for pairs in lib.track(groups):
@@ -256,9 +256,9 @@ def move_all(what, groups, stop=None):
             lib.db.executemany("INSERT INTO renames(batch,old,new,done,what) VALUES(?,?,?,?,?)",
                                [(batch, old, new, time.time(), what) for old, new in pairs])
         done += len(pairs)
-        if stop is not None:
-            for folder in {os.path.dirname(old) for old, _ in pairs}:
-                prune(folder, stop)
+        for folder in {os.path.dirname(old) for old, _ in pairs}:
+            for root in roots:
+                prune(folder, root)
     return done, failed
 
 
