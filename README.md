@@ -11,7 +11,9 @@ Gebruik `docker-compose.yml`, pas de twee mappen aan en open `http://<server>:81
 - **Is goed** haalt een foto uit Kapot of Twijfel.
 - **JPEG redden**: zet de ingebouwde JPEG van een kapotte RAW als `naam_preview.jpg` ernaast.
 - **Draaien**: past alleen de oriëntatie aan (JPEG en RAW), zonder kwaliteitsverlies.
-- **Hernoemen**: op opnamedatum (`2025-06-14_15-32-08`), met voorbeeld en ongedaan maken. RAW, JPEG en XMP houden samen dezelfde naam. Na een update eerst opnieuw scannen.
+- **Hernoemen**: op opnamedatum (`2025-06-14_15-32-08`), met voorbeeld en ongedaan maken. RAW, JPEG en XMP houden samen dezelfde naam.
+- **Sorteren**: verplaatst de foto's in de laatst gescande map naar `jaar/datum`, RAW in de submap `RAW`. Foto's van een telefoon (en WhatsApp) gaan naar `Mobiel` naast die map. Per dag kun je een naam geven; dagen vlak na elkaar met dezelfde naam komen samen in één map. Zonder opnamedatum blijft een foto staan.
+- **Geen foto**: screenshots, logo's en tekeningen. Controleer ze zelf; bij sorteren gaan ze naar `Screenshots en logo's`.
 - **Prullenbak**: bestanden gaan naar `.vanish-trash` op dezelfde schijf en zijn terug te zetten.
 
 ## Grenzen

@@ -14,8 +14,9 @@ from PIL import Image, ImageOps
 import analyze
 import library as lib
 import organize
+import sorter
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -141,7 +142,7 @@ def status():
 
 @app.get("/api/data")
 def data():
-    return jsonify(items=lib.items(), groups=lib.groups(), trash=lib.trash_list())
+    return jsonify(items=lib.items(), groups=lib.groups(), trash=lib.trash_list(), unread=sorter.unread())
 
 
 @app.get("/api/folders")
@@ -216,24 +217,51 @@ def extract():
     return background("JPEG redden", lib.extract, ids())
 
 
-def rename_args():
-    return (ids() or None), bool(body().get("months"))
-
-
 @app.post("/api/rotate")
 def rotate():
     return background("Draaien", organize.rotate, ids(), int(body().get("turns", 1)), changes_files=True)
 
 
+def last():
+    batch = organize.last_batch()
+    return {"count": batch["count"], "what": batch["what"]}
+
+
 @app.post("/api/plan")
 def plan():
-    result = organize.plan(*rename_args())
-    return jsonify(**result, undo=organize.last_batch()["count"])
+    return jsonify(**organize.plan(ids() or None), undo=last())
 
 
 @app.post("/api/rename")
 def rename():
-    return background("Hernoemen", organize.rename, *rename_args(), changes_files=True)
+    return background("Hernoemen", organize.rename, ids() or None, changes_files=True)
+
+
+@app.post("/api/sortplan")
+def sortplan():
+    return jsonify(**sorter.plan(), unread=sorter.unread(), undo=last())
+
+
+@app.post("/api/sort")
+def sort():
+    return background("Sorteren", sorter.sort, changes_files=True)
+
+
+@app.post("/api/event")
+def event():
+    sorter.name_day(str(body().get("day", "")), str(body().get("name", "")))
+    return jsonify(ok=True)
+
+
+@app.post("/api/read")
+def read():
+    return background("Fotogegevens lezen", sorter.read)
+
+
+@app.post("/api/nophoto")
+def nophoto():
+    sorter.mark(ids(), bool(body().get("value")))
+    return jsonify(ok=True)
 
 
 @app.post("/api/undo")

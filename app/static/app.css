@@ -11,6 +11,10 @@ button.primary{background:var(--accent);border-color:var(--accent);color:var(--o
 button.icon{display:inline-grid;place-items:center;width:34px;height:34px;padding:0}
 svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 input[type=text],input[type=password],input:not([type]){background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 11px;width:100%}
+input[type=text]{font-size:14px}
+.switch{display:flex;border:1px solid var(--line);border-radius:99px;background:var(--card);padding:2px}
+.switch button{border:0;border-radius:99px;background:none;padding:4px 12px}
+.switch button.on{background:var(--sel);color:var(--accent);font-weight:600}
 input[type=range]{accent-color:var(--accent)}
 input[type=number]{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;width:96px}
 .brand{display:flex;align-items:center;gap:10px;font-size:21px;font-weight:700;letter-spacing:-.02em}
@@ -103,3 +107,16 @@ h2{font-size:17px;margin-bottom:8px}
 .vimg{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:var(--bg);border-radius:8px}
 .vimg img{max-width:100%;max-height:100%;object-fit:contain}
 .vfoot{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+
+.day{display:flex;align-items:center;gap:14px;padding:8px 4px;border-bottom:1px solid var(--line)}
+.day:last-child{border:0}
+.card.day{padding:10px 14px;margin-bottom:10px;border-bottom:1px solid var(--line)}
+.day .grow{flex:1}
+.day .when{width:160px;display:flex;flex-direction:column}
+.day .when span,.day small{color:var(--soft);font-size:12px}
+.peek{display:flex;gap:4px;width:232px}
+.peek img{width:55px;height:42px;object-fit:cover;border-radius:5px;cursor:pointer;background:var(--bg)}
+.day .what{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.day .what input{padding:6px 10px;max-width:420px}
+.day small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:700px){.day{flex-wrap:wrap;gap:6px}.day .when{width:100%;flex-direction:row;justify-content:space-between}.day .what{flex-basis:100%}.card.day .grow{flex:1}}

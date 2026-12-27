@@ -36,6 +36,11 @@ with lock, db:
         id INTEGER PRIMARY KEY, origin TEXT, stored TEXT, size INTEGER, deleted REAL, meta TEXT)""")
     if "rev" not in [c["name"] for c in db.execute("PRAGMA table_info(files)")]:
         db.execute("ALTER TABLE files ADD COLUMN rev INTEGER DEFAULT 0")
+    # camera en graphic: NULL = nog niet gelezen; nophoto: eigen keuze van de gebruiker
+    have = [c["name"] for c in db.execute("PRAGMA table_info(files)")]
+    for column, kind in (("camera", "TEXT"), ("graphic", "TEXT"), ("nophoto", "INTEGER")):
+        if column not in have:
+            db.execute(f"ALTER TABLE files ADD COLUMN {column} {kind}")
     db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
 
 
@@ -220,7 +225,7 @@ def _store(r, p, st, res):
                       version=excluded.version, status=excluded.status, reasons=excluded.reasons,
                       width=excluded.width, height=excluded.height, sha=excluded.sha,
                       hash=excluded.hash, sharp=excluded.sharp, taken=excluded.taken,
-                      preview=excluded.preview,
+                      preview=excluded.preview, camera=NULL, graphic=NULL,
                       approved=CASE WHEN files.sha=excluded.sha THEN files.approved ELSE 0 END""",
                    (r, st.st_size, st.st_mtime, analyze.VERSION, analyze.kind_of(p), res["status"],
                     json.dumps(res["reasons"]), res["width"], res["height"], res["sha"],
@@ -229,8 +234,21 @@ def _store(r, p, st, res):
 
 # ---------------------------------------------------------------- overzicht
 
+def home_folder(path):
+    """Map van de opname: een submap RAW hoort bij de map erboven."""
+    folder = os.path.dirname(path)
+    return os.path.dirname(folder) if os.path.basename(folder) == "RAW" else folder
+
+
 def pair_key(path):
-    return os.path.splitext(path)[0].lower()
+    return os.path.join(home_folder(path), os.path.splitext(os.path.basename(path))[0]).lower()
+
+
+def not_photo(r):
+    """Reden waarom dit geen foto is, of een lege tekst."""
+    if r["nophoto"] is not None:
+        return "Zelf aangewezen" if r["nophoto"] else ""
+    return r["graphic"] or ""
 
 
 def items():
@@ -248,7 +266,7 @@ def items():
         out.append({"id": r["id"], "path": r["path"], "size": r["size"], "kind": r["kind"],
                     "status": status, "reasons": json.loads(r["reasons"]), "w": r["width"],
                     "h": r["height"], "sharp": r["sharp"], "taken": r["taken"] or r["mtime"], "dated": bool(r["taken"]),
-                    "preview": r["preview"], "thumb": os.path.basename(thumb_path(r["path"])) in thumbs, "approved": r["approved"], "v": f'{int(r["mtime"])}-{r["rev"]}',
+                    "preview": r["preview"], "graphic": not_photo(r), "thumb": os.path.basename(thumb_path(r["path"])) in thumbs, "approved": r["approved"], "v": f'{int(r["mtime"])}-{r["rev"]}',
                     "pair": [x["id"] for x in stems[pair_key(r["path"])]
                              if x["id"] != r["id"] and x["kind"] != r["kind"]]})
     return out
@@ -360,6 +378,18 @@ def row(file_id):
 def approve(ids, value):
     with lock, db:
         db.executemany("UPDATE files SET approved=? WHERE id=?", [(int(value), i) for i in ids])
+
+
+def make_dirs(path):
+    """Maakt ontbrekende mappen met dezelfde eigenaar als de map erboven."""
+    if os.path.isdir(path):
+        return
+    make_dirs(os.path.dirname(path))
+    try:
+        os.mkdir(path)
+    except FileExistsError:
+        return
+    give_owner(path, os.path.dirname(path))
 
 
 def mount_root(path):
@@ -535,7 +565,7 @@ def extract(ids):
             if not jpg:
                 failed.append(f'{r["path"]}: geen ingebouwde JPEG')
                 continue
-            stem = os.path.splitext(path)[0]
+            stem = os.path.join(ROOT, home_folder(rel(path)), os.path.splitext(os.path.basename(path))[0])
             target, n = stem + "_preview.jpg", 2
             while os.path.exists(target):
                 target, n = f"{stem}_preview_{n}.jpg", n + 1

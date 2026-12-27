@@ -65,7 +65,7 @@ let lastClick = null;
 let running = false;
 
 const TABS = [['bad', 'Kapot'], ['doubt', 'Twijfel'], ['exact', 'Duplicaten'], ['similar', 'Gelijkend'],
-  ['small', 'Lage resolutie'], ['blur', 'Onscherp'], ['all', 'Alles'], ['rename', 'Hernoemen'], ['trash', 'Prullenbak']];
+  ['small', 'Lage resolutie'], ['blur', 'Onscherp'], ['graphic', 'Geen foto'], ['all', 'Alles'], ['sort', 'Sorteren'], ['rename', 'Hernoemen'], ['trash', 'Prullenbak']];
 
 const longEdge = i => Math.max(i.w, i.h);
 const limit = () => Number(store.get('edge', 800));
@@ -81,10 +81,11 @@ function list(name) {
     case 'doubt': return it.filter(i => i.status === 1);
     case 'small': return it.filter(i => i.status < 2 && i.w && longEdge(i) < limit()).sort((a, b) => longEdge(a) - longEdge(b));
     case 'blur': return it.filter(i => i.status < 2 && i.sharp !== null && i.sharp < blurLimit()).sort((a, b) => a.sharp - b.sharp);
+    case 'graphic': return it.filter(i => i.graphic);
     default: return it;
   }
 }
-const count = name => name === 'rename' ? '' : name === 'trash' ? data.trash.length
+const count = name => name === 'rename' || name === 'sort' ? '' : name === 'trash' ? data.trash.length
   : data.groups[name] ? data.groups[name].length : list(name).length;
 
 async function load() {
@@ -105,6 +106,7 @@ function tile(i, keep) {
     text = (i.preview ? 'JPEG te redden · ' : '') + i.reasons.join(', ');
     cls += i.status === 2 ? ' bad' : ' warn';
   }
+  if (tab === 'graphic') text = i.graphic + ' · ' + text;
   const t = el('div', { className: 'tile' + (selected.has(i.id) ? ' sel' : ''), title: i.path + '\n' + i.reasons.join('\n') },
     el('span', { className: 'check' }, icon('check')), pic,
     el('div', { className: 'name' }, keep ? el('span', { className: 'keep' }, 'Houden · ') : '', base(i.path)),
@@ -178,6 +180,11 @@ function render() {
   if (data.groups[tab]) return renderGroups(data.groups[tab]);
   if (tab === 'trash') return renderTrash();
   if (tab === 'rename') { renderBar(); return renderRename(); }
+  if (tab === 'sort') { renderBar(); return renderSort(); }
+  if (tab === 'graphic' && data.unread) {
+    renderBar();
+    if (!busy && !running) return action('read', {});
+  }
 
   const items = list(tab);
   order = items.map(i => i.id);
@@ -240,20 +247,16 @@ let renderId = 0;
 let renameIds = [];      // leeg = de hele collectie
 async function renderRename() {
   const mine = renderId;
-  const months = store.get('months', '0') === '1';
-  const p = await api('plan', { ids: renameIds, months });
+  const p = await api('plan', { ids: renameIds });
   if (mine !== renderId) return;
   const total = p.groups.reduce((n, g) => n + g.length, 0);
-  const c = el('input', { type: 'checkbox', checked: months, onchange: () => { store.set('months', c.checked ? '1' : '0'); render(); } });
-  $('#tools').replaceChildren(el('label', {}, c, ' Mappen per jaar en maand'),
+  $('#tools').replaceChildren(
     ...(renameIds.length ? [el('button', { onclick: () => { renameIds = []; render(); } }, 'Toon alle foto\'s')] : []),
     el('span', { className: 'grow' }),
     el('span', {}, `${total} bestanden`),
-    ...(p.undo ? [el('button', { onclick: async () => {
-      if (await ask(`De laatste keer hernoemen (${p.undo} bestanden) ongedaan maken?`, 'Ongedaan maken')) await action('undo', {});
-    } }, 'Ongedaan maken')] : []),
+    ...undoButton(p.undo),
     el('button', { className: 'primary', disabled: !total || running, onclick: async () => {
-      if (await ask(`${total} bestanden hernoemen?`, 'Hernoemen')) await action('rename', { ids: renameIds, months });
+      if (await ask(`${total} bestanden hernoemen?`, 'Hernoemen')) await action('rename', { ids: renameIds });
     } }, 'Hernoemen'));
   const notes = [p.stale && `${p.stale} foto's eerst opnieuw scannen.`,
     p.unchanged && `${p.unchanged} hebben al de juiste naam.`,
@@ -262,9 +265,85 @@ async function renderRename() {
   content.replaceChildren();
   if (notes.length) content.append(el('p', { className: 'note', title: p.undated.slice(0, 40).join('\n') }, notes.join(' ')));
   if (!total) return empty('Niets te hernoemen');
+  moveList(p.groups);
+}
+
+const undoButton = u => u.count ? [el('button', { onclick: async () => {
+  if (await ask(`De laatste keer ${u.what} (${u.count} bestanden) ongedaan maken?`, 'Ongedaan maken')) await action('undo', {});
+} }, 'Ongedaan maken')] : [];
+
+function moveList(groups) {
   const body = el('tbody');
-  content.append(el('div', { className: 'card' }, el('table', { className: 'plan' }, body)));
-  fill(body, p.groups.flat(), ([a, b]) => el('tr', {}, el('td', {}, a), el('td', {}, '→ ' + b)), 300);
+  $('#content').append(el('div', { className: 'card' }, el('table', { className: 'plan' }, body)));
+  fill(body, groups.flat(), ([a, b]) => el('tr', {}, el('td', {}, a), el('td', {}, '→ ' + b)), 300);
+}
+
+/* sorteren */
+let allMoves = false;
+const day = d => new Date(d + 'T12:00').toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const photoCount = n => `${nl(n)} ${n === 1 ? 'foto' : 'foto\'s'}`;
+
+async function renderSort() {
+  const mine = renderId;
+  if (data.unread && !busy && !running) return action('read', {});
+  const p = await api('sortplan', {});
+  if (mine !== renderId) return;
+  const total = p.groups.reduce((n, g) => n + g.length, 0);
+  const sw = (text, value) => el('button', { className: allMoves === value ? 'on' : '', onclick: () => { allMoves = value; drawnFor = ''; render(); } }, text);
+  $('#tools').replaceChildren(el('div', { className: 'switch' }, sw('Per dag', false), sw('Alle verplaatsingen', true)),
+    el('span', { className: 'grow' }),
+    el('span', {}, `${nl(total)} te verplaatsen`),
+    ...undoButton(p.undo),
+    el('button', { className: 'primary', disabled: !total || running, onclick: async () => {
+      // eerst de laatst getypte naam bewaren, dan het voorstel opnieuw tellen
+      await saving;
+      const now = await api('sortplan', {});
+      const n = now.groups.reduce((s, g) => s + g.length, 0);
+      if (await ask(`${nl(n)} bestanden verplaatsen naar datummappen?`, 'Sorteren')) await action('sort', {});
+    } }, 'Sorteren'));
+
+  const path = f => '/photos' + (f ? '/' + f : '');
+  const notes = [`Foto's: ${path(p.photos)} · Mobiel: ${path(p.mobile)}`,
+    !p.photos && 'Je hebt de hele gedeelde map gescand, daarom komt Mobiel erin te staan. Scan de fotomap zelf om Mobiel ernaast te krijgen.',
+    p.stale && `${p.stale} bestanden eerst opnieuw scannen.`,
+    p.undated.length && `${p.undated.length} zonder opnamedatum blijven staan.`,
+    p.broken && `${p.broken} kapotte bestanden blijven staan.`].filter(Boolean);
+  const content = $('#content');
+  content.replaceChildren(...notes.map(n => el('p', { className: 'note' }, n)));
+  if (!p.days.length && !p.graphics.count) return empty('Niets te sorteren. Scan eerst een map.');
+  if (allMoves) return total ? moveList(p.groups) : empty('Alles staat al op zijn plek');
+
+  if (p.graphics.count) content.append(el('div', { className: 'card day' },
+    el('b', {}, 'Screenshots en logo\'s'), el('span', { className: 'grow' }), el('span', {}, `${nl(p.graphics.count)} bestanden`),
+    el('button', { onclick: () => { tab = 'graphic'; render(); } }, 'Bekijken')));
+  if (!p.days.length) return;
+  content.append(el('p', { className: 'note' }, 'Geef een dag een naam. Dagen vlak na elkaar met dezelfde naam komen samen in één map.'));
+  const card = el('div', { className: 'card' });
+  content.append(card);
+  fill(card, p.days, d => {
+    const input = el('input', { type: 'text', value: d.name, placeholder: 'Naam, bijvoorbeeld Verjaardag', ariaLabel: 'Naam voor ' + day(d.day), maxLength: 60 });
+    const where = el('small', {}, d.folder);
+    input.onchange = () => {
+      saving = saving.then(() => api('event', { day: d.day, name: input.value })).then(() => refreshFolders(mine));
+    };
+    const row = el('div', { className: 'day' },
+      el('div', { className: 'when' }, el('b', {}, day(d.day)),
+        el('span', {}, [d.photos && photoCount(d.photos), d.mobile && `${nl(d.mobile)} mobiel`].filter(Boolean).join(' · '))),
+      el('div', { className: 'peek' }, ...d.thumbs.map(([id, v]) => el('img', { loading: 'lazy', alt: '', src: `/api/thumb/${id}?v=${v}`, onclick: () => view(id) }))),
+      el('div', { className: 'what' }, input, where));
+    row.dataset.day = d.day;
+    return row;
+  }, 60);
+  order = p.days.flatMap(d => d.thumbs.map(t => t[0]));
+}
+
+let saving = Promise.resolve();
+// na een naam alleen de mapnamen verversen, zodat je gewoon verder kunt typen
+async function refreshFolders(mine) {
+  const p = await api('sortplan', {});
+  if (mine !== renderId) return;
+  const names = new Map(p.days.map(d => [d.day, d.folder]));
+  document.querySelectorAll('[data-day]').forEach(row => { row.querySelector('small').textContent = names.get(row.dataset.day) ?? ''; });
 }
 
 function turn(ids, turns) {
@@ -371,9 +450,17 @@ function renderBar() {
     const rescue = items.filter(i => i.preview).map(i => i.id);
     if (rescue.length) bar.append(b(`JPEG redden (${rescue.length})`, () => { selected.clear(); action('extract', { ids: rescue }); }));
     if (items.some(i => i.status)) bar.append(b('Is goed', () => { selected.clear(); action('approve', { ids, value: true }); }));
+    if (items.some(i => !i.graphic)) bar.append(b('Geen foto', () => markPhoto(ids, true)));
+    if (items.some(i => i.graphic)) bar.append(b('Is een foto', () => markPhoto(ids, false)));
     if (items.some(i => i.approved)) bar.append(b('Opnieuw beoordelen', () => { selected.clear(); action('approve', { ids, value: false }); }));
   }
   bar.append(el('button', { className: 'icon', title: 'Selectie wissen', onclick: () => { selected.clear(); mark(); } }, icon('close')));
+}
+
+async function markPhoto(ids, value) {
+  selected.clear();
+  await api('nophoto', { ids, value });
+  await load();
 }
 
 /* viewer */

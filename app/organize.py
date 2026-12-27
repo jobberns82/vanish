@@ -1,5 +1,5 @@
 """Draaien en hernoemen. Draaien past alleen de oriëntatie aan, niet de beelddata."""
-import json
+import errno
 import os
 import re
 import subprocess
@@ -18,6 +18,8 @@ CLOCKWISE = {1: 6, 6: 3, 3: 8, 8: 1, 2: 7, 7: 4, 4: 5, 5: 2}
 with lib.lock, lib.db:
     lib.db.execute("""CREATE TABLE IF NOT EXISTS renames(
         id INTEGER PRIMARY KEY, batch TEXT, old TEXT, new TEXT, done REAL)""")
+    if "what" not in [c["name"] for c in lib.db.execute("PRAGMA table_info(renames)")]:
+        lib.db.execute("ALTER TABLE renames ADD COLUMN what TEXT DEFAULT 'hernoemen'")
 
 
 # ---------------------------------------------------------------- draaien
@@ -89,45 +91,83 @@ def _after_rotate(file_id, path, turns):
 
 # ---------------------------------------------------------------- hernoemen
 
-def plan(ids=None, by_month=False):
-    """Voorstel: groepen van bestanden die samen dezelfde nieuwe naam krijgen."""
-    with lib.lock:
-        rows = lib.db.execute("SELECT * FROM files ORDER BY path").fetchall()
-    wanted = set(ids) if ids else None
-    stems = {}
-    for r in rows:
-        stems.setdefault(os.path.splitext(r["path"])[0].lower(), []).append(r)
+class Folders:
+    """Wat er al in een map staat; elke map wordt maar een keer gelezen."""
 
-    scan_folder = lib.get_setting("folder", "")
-    taken_names = {}  # map -> namen in kleine letters die al bezet zijn
-    listings = {}
+    def __init__(self):
+        self.names, self.stems, self.xmp = {}, {}, {}
+        self.taken = {}  # map -> namen die in dit voorstel al vergeven zijn
 
-    def listing(folder):
-        if folder not in listings:
+    def listing(self, folder):
+        if folder not in self.names:
             try:
-                listings[folder] = os.listdir(lib.full(folder))
+                self.names[folder] = os.listdir(lib.full(folder))
             except OSError:
-                listings[folder] = []
-        return listings[folder]
+                self.names[folder] = []
+        return self.names[folder]
 
-    stems_on_disk, sidecar_files = {}, {}  # per map eenmalig opgebouwd
+    def existing(self, folder):
+        if folder not in self.stems:
+            self.stems[folder] = {os.path.splitext(n)[0].split(".")[0].lower() for n in self.listing(folder)}
+        return self.stems[folder]
 
-    def existing_stems(folder):
-        if folder not in stems_on_disk:
-            stems_on_disk[folder] = {os.path.splitext(n)[0].split(".")[0].lower() for n in listing(folder)}
-        return stems_on_disk[folder]
-
-    def sidecars_of(folder):
-        if folder not in sidecar_files:
-            found = sidecar_files[folder] = {}
-            for n in listing(folder):
+    def sidecars(self, folder):
+        if folder not in self.xmp:
+            found = self.xmp[folder] = {}
+            for n in self.listing(folder):
                 if n.lower().endswith(".xmp"):
                     found.setdefault(n.lower()[:-4], []).append(n)
-        return sidecar_files[folder]
+        return self.xmp[folder]
 
-    groups, undated, stale, unchanged = [], [], 0, 0
-    order = []
-    for members in stems.values():
+    def with_sidecars(self, members, shared=True):
+        """Alle bestanden van een opname, inclusief XMP."""
+        files = [r["path"] for r in members]
+        for r in sorted(members, key=lambda r: r["kind"] != "raw"):
+            folder, name = os.path.split(r["path"])
+            keys = [name.lower()] + ([os.path.splitext(name)[0].lower()] if shared else [])
+            for key in keys:
+                files += [os.path.join(folder, n) for n in self.sidecars(folder).get(key, [])]
+        return list(dict.fromkeys(files))
+
+    def free(self, targets, stem, own=()):
+        """Eerste naam die in alle doelmappen vrij is (eigen bestanden tellen niet)."""
+        mine = {(os.path.dirname(p), os.path.splitext(os.path.basename(p))[0].split(".")[0].lower()) for p in own}
+        new, n = stem, 2
+        while any((new.lower() in self.existing(t) and (t, new.lower()) not in mine)
+                  or new.lower() in self.taken.setdefault(t, set()) for t in targets):
+            new, n = f"{stem}_{n}", n + 1
+        for t in targets:
+            self.taken[t].add(new.lower())
+        return new
+
+
+def new_name(path, stem):
+    """Nieuwe bestandsnaam met kleine extensie; XMP houdt zijn dubbele extensie."""
+    name = os.path.basename(path)
+    ext = os.path.splitext(name)[1].lower()
+    if ext == ".xmp":
+        inner = os.path.splitext(os.path.splitext(name)[0])[1].lower()
+        if inner in analyze.ALL_EXT:
+            ext = inner + ".xmp"
+    return stem + ext
+
+
+def shots():
+    """Bestanden die bij dezelfde opname horen (RAW + JPEG)."""
+    with lib.lock:
+        rows = lib.db.execute("SELECT * FROM files ORDER BY path").fetchall()
+    found = {}
+    for r in rows:
+        found.setdefault(lib.pair_key(r["path"]), []).append(r)
+    return found.values()
+
+
+def plan(ids=None):
+    """Voorstel: groepen van bestanden die samen dezelfde nieuwe naam krijgen."""
+    wanted = set(ids) if ids else None
+    disk = Folders()
+    groups, undated, stale, unchanged, order = [], [], 0, 0, []
+    for members in shots():
         if wanted and not any(r["id"] in wanted for r in members):
             continue
         usable = [r for r in members if r["status"] < 2 or r["approved"]]
@@ -147,43 +187,14 @@ def plan(ids=None, by_month=False):
             order.append((dated[0]["taken"], usable, True))
 
     for moment, members, together in sorted(order, key=lambda o: (o[0], o[1][0]["path"])):
-        folder, first = os.path.split(members[0]["path"])
-        stem = os.path.splitext(first)[0]
-        files = [os.path.basename(r["path"]) for r in members]
-        keys = [f.lower() for f in files] + ([stem.lower()] if together else [])
-        for key in dict.fromkeys(keys):
-            files += sidecars_of(folder).get(key, [])
-
-        when = datetime.fromtimestamp(moment)
-        base = when.strftime("%Y-%m-%d_%H-%M-%S")
-        target = folder
-        if by_month:
-            inside = not scan_folder or (folder + os.sep).startswith(scan_folder + os.sep)
-            root = scan_folder if inside else folder
-            month = os.path.join(when.strftime("%Y"), when.strftime("%m"))
-            if not (folder == month or folder.endswith(os.sep + month)):
-                target = os.path.join(root, month)
-
-        if target == folder and re.fullmatch(re.escape(base) + r"(_\d+)?", stem):
+        files = disk.with_sidecars(members, together)
+        base = datetime.fromtimestamp(moment).strftime("%Y-%m-%d_%H-%M-%S")
+        stem = os.path.splitext(os.path.basename(members[0]["path"]))[0]
+        if re.fullmatch(re.escape(base) + r"(_\d+)?", stem):
             unchanged += len(members)
             continue
-
-        used = taken_names.setdefault(target, set())
-        existing = existing_stems(target)
-        new, n = base, 2
-        while new.lower() in existing or new.lower() in used:
-            new, n = f"{base}_{n}", n + 1
-        used.add(new.lower())
-
-        pairs = []
-        for name in files:
-            ext = os.path.splitext(name)[1].lower()
-            if ext == ".xmp":
-                inner = os.path.splitext(os.path.splitext(name)[0])[1].lower()
-                if inner in analyze.ALL_EXT:
-                    ext = inner + ".xmp"
-            pairs.append((os.path.join(folder, name), os.path.join(target, new + ext)))
-        groups.append(pairs)
+        new = disk.free(list(dict.fromkeys(os.path.dirname(f) for f in files)), base, files)
+        groups.append([(f, os.path.join(os.path.dirname(f), new_name(f, new))) for f in files])
 
     return {"groups": groups, "undated": undated, "stale": stale, "unchanged": unchanged}
 
@@ -193,9 +204,13 @@ def _move(old, new):
     src, dst = lib.full(old), lib.full(new)
     if os.path.exists(dst):
         raise OSError(0, "er staat al een bestand met deze naam")
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    os.rename(src, dst)
-    lib.give_owner(os.path.dirname(dst), dst)
+    lib.make_dirs(os.path.dirname(dst))
+    try:
+        os.rename(src, dst)
+    except OSError as e:
+        if e.errno == errno.EXDEV:
+            raise OSError(e.errno, "de doelmap staat op een andere schijf")
+        raise
     with lib.lock, lib.db:
         lib.db.execute("DELETE FROM files WHERE path=?", (new,))
         lib.db.execute("UPDATE files SET path=? WHERE path=?", (new, old))
@@ -217,24 +232,44 @@ def _move_group(pairs):
         raise
 
 
-def rename(ids=None, by_month=False):
+def prune(folder, stop):
+    """Ruimt mappen op die leeg zijn achtergebleven, tot aan stop."""
+    path, stop = lib.full(folder), lib.full(stop)
+    while path != stop and path.startswith(stop + os.sep):
+        try:
+            os.rmdir(path)
+        except OSError:
+            return
+        path = os.path.dirname(path)
+
+
+def move_all(what, groups, stop=None):
+    """Voert een voorstel uit en onthoudt het, zodat het ongedaan kan."""
     batch, done, failed = uuid.uuid4().hex, 0, []
-    for pairs in lib.track(plan(ids, by_month)["groups"]):
+    for pairs in lib.track(groups):
         try:
             _move_group(pairs)
         except (OSError, ValueError) as e:
             failed.append(f"{pairs[0][0]}: {getattr(e, 'strerror', None) or e}")
             continue
         with lib.lock, lib.db:
-            lib.db.executemany("INSERT INTO renames(batch,old,new,done) VALUES(?,?,?,?)",
-                               [(batch, old, new, time.time()) for old, new in pairs])
+            lib.db.executemany("INSERT INTO renames(batch,old,new,done,what) VALUES(?,?,?,?,?)",
+                               [(batch, old, new, time.time(), what) for old, new in pairs])
         done += len(pairs)
+        if stop is not None:
+            for folder in {os.path.dirname(old) for old, _ in pairs}:
+                prune(folder, stop)
+    return done, failed
+
+
+def rename(ids=None):
+    done, failed = move_all("hernoemen", plan(ids)["groups"])
     return {"renamed": done, "failed": failed}
 
 
 def last_batch():
     with lib.lock:
-        return lib.db.execute("""SELECT batch, COUNT(*) AS count FROM renames
+        return lib.db.execute("""SELECT batch, what, COUNT(*) AS count FROM renames
             WHERE batch=(SELECT batch FROM renames ORDER BY id DESC LIMIT 1)""").fetchone()
 
 
@@ -249,10 +284,7 @@ def undo():
             done += 1
             with lib.lock, lib.db:
                 lib.db.execute("DELETE FROM renames WHERE id=?", (r["id"],))
-            try:
-                os.removedirs(os.path.dirname(lib.full(r["new"])))  # alleen lege mappen
-            except OSError:
-                pass
+            prune(os.path.dirname(r["new"]) or ".", ".")
         except (OSError, ValueError) as e:
             failed.append(f"{r['new']}: {getattr(e, 'strerror', None) or e}")
     return {"restored": done, "failed": failed}
