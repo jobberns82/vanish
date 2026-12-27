@@ -72,11 +72,26 @@ def graphic_reason(r, comment):
                     return "Doorzichtige afbeelding"
         except Exception:
             pass
+    # Niet bij JPEG: een foto met veel lucht, sneeuw of donker is daar niet van een
+    # tekening te onderscheiden. Alleen bij gave bestanden: schade is ook egaal.
     thumb = lib.thumb_path(r["path"])
-    # alleen bij gave bestanden: een grijs vlak door schade is ook egaal
-    if r["status"] == 0 and os.path.exists(thumb) and looks_drawn(thumb):
+    if png and r["status"] == 0 and os.path.exists(thumb) and looks_drawn(thumb):
         return "Egale vlakken"
     return ""
+
+
+RULES = "2"  # ophogen als de herkenning wijzigt
+
+
+def reread_after_update():
+    """Eerdere automatische oordelen vervallen; eigen keuzes (nophoto) blijven."""
+    if lib.get_setting("rules") != RULES:
+        with lib.lock, lib.db:
+            lib.db.execute("UPDATE files SET camera=NULL, graphic=NULL WHERE graphic<>''")
+        lib.set_setting("rules", RULES)
+
+
+reread_after_update()
 
 
 def unread():
