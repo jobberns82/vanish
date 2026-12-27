@@ -3,7 +3,7 @@
 Fotocollectie uitdunnen: kapotte foto's, duplicaten, gelijkende foto's, lage resolutie en onscherpte.
 
 ## Installeren
-Gebruik `docker-compose.yml`, pas de twee mappen aan en open `http://<server>:8120`. Bij het eerste bezoek wordt het account aangemaakt.
+Gebruik `docker-compose.yml`, voeg je fotomappen toe (links je eigen map, rechts de naam in Vanish, zoveel als je wilt), pas de map voor `/data` aan en open `http://<server>:8120`. Bij het eerste bezoek wordt het account aangemaakt.
 
 ## Werking
 - **Scannen** wijzigt niets. Alleen nieuwe en gewijzigde bestanden worden opnieuw onderzocht.

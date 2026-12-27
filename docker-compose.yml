@@ -7,7 +7,7 @@ services:
     ports:
       - "8120:8080"
     volumes:
-      # map met foto's (links aanpassen)
-      - /mnt/SCHIJF/Fotos:/photos
+      # mappen met foto's: links je eigen map, rechts de naam in Vanish. Voeg er zoveel toe als je wilt
+      - /mnt/SCHIJF/Fotos:/Fotos
       # database en miniaturen
       - /mnt/SCHIJF/appdata/vanish:/data

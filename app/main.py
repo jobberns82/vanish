@@ -17,7 +17,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -150,7 +150,8 @@ def data():
 def folders():
     try:
         path = request.args.get("path", "")
-        return jsonify(folders=lib.folders(path))
+        return jsonify(folders=lib.folders(path), up=path and os.path.dirname(path) if lib.available(os.path.dirname(path)) else "",
+                       pick=lib.available(path))
     except (ValueError, OSError):
         abort(400)
 
@@ -340,5 +341,6 @@ def view(file_id):
 
 
 if __name__ == "__main__":
+    lib.adopt()
     from waitress import serve
     serve(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8080)), threads=8)

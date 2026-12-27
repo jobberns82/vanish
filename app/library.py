@@ -15,7 +15,7 @@ import numpy as np
 
 import analyze
 
-ROOT = os.path.realpath(os.environ.get("PHOTOS_DIR", "/photos"))
+ROOT = os.path.realpath(os.environ.get("PHOTOS_DIR") or "/")
 DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
 THUMBS = os.path.join(DATA, "thumbs")
 TRASH = ".vanish-trash"
@@ -55,12 +55,40 @@ def set_setting(key, value):
         db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, value))
 
 
+def inside(path, folder):
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def mounted():
+    """De mappen die aan de container zijn toegevoegd."""
+    found = []
+    with open("/proc/self/mountinfo") as f:
+        for line in f:
+            # spaties en dergelijke staan er als \040 in
+            raw = line.split()[4].encode().decode("unicode_escape")
+            found.append(raw.encode("latin-1").decode("utf-8", "surrogateescape"))
+    top = []
+    for p in sorted(found):
+        system = p == "/" or any(inside(p, s) for s in ("/proc", "/sys", "/dev", "/run", "/etc", "/app", DATA))
+        if not system and os.path.isdir(p) and not any(inside(p, t) for t in top):
+            top.append(p)
+    return top
+
+
+# zonder PHOTOS_DIR telt elke toegevoegde map mee
+MOUNTS = [ROOT] if ROOT != os.sep else mounted()
+
+
 def full(rel):
-    """Absoluut pad binnen de fotomap; weigert alles daarbuiten."""
+    """Absoluut pad binnen een toegevoegde map; weigert alles daarbuiten."""
     p = os.path.realpath(os.path.join(ROOT, rel))
-    if p != ROOT and not p.startswith(ROOT + os.sep):
-        raise ValueError("Pad buiten de fotomap")
+    if not any(inside(p, m) for m in MOUNTS):
+        raise ValueError("Deze map is niet aan Vanish toegevoegd")
     return p
+
+
+def available(relpath):
+    return any(inside(os.path.join(ROOT, relpath), m) for m in MOUNTS)
 
 
 def rel(path):
@@ -118,6 +146,40 @@ class Worker:
             self.proc.join(5)
             self.proc = None
 
+
+def adopt():
+    """Past de index aan op de toegevoegde mappen."""
+    if ROOT != os.sep:
+        return
+    with lock, db:
+        # tot 1.5.0 stonden paden ten opzichte van /photos
+        if not db.execute("SELECT 1 FROM settings WHERE key='paths'").fetchone():
+            def move(old, new):
+                if os.path.exists(thumb_path(old)):
+                    os.makedirs(os.path.dirname(thumb_path(new)), exist_ok=True)
+                    os.replace(thumb_path(old), thumb_path(new))
+
+            def under(p):
+                return os.path.normpath(os.path.join("photos", p)) if p else p
+
+            for table, columns in (("files", ("path",)), ("trash", ("origin", "stored")), ("renames", ("old", "new"))):
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
+                    continue
+                for r in db.execute(f"SELECT id,{','.join(columns)} FROM {table}").fetchall():
+                    for c in columns:
+                        if r[c]:
+                            db.execute(f"UPDATE {table} SET {c}=? WHERE id=?", (under(r[c]), r["id"]))
+                            if c in ("path", "stored"):
+                                move(r[c], under(r[c]))
+            for r in db.execute("SELECT key,value FROM settings WHERE key IN ('folder','cmp_a','cmp_b')").fetchall():
+                db.execute("UPDATE settings SET value=? WHERE key=?", (under(r["value"]) or "photos", r["key"]))
+            db.execute("INSERT INTO settings VALUES('paths','2')")
+        # niet meer toegevoegd: uit de index (bestanden en prullenbak blijven staan)
+        for r in db.execute("SELECT id,path FROM files").fetchall():
+            if not available(r["path"]):
+                db.execute("DELETE FROM files WHERE id=?", (r["id"],))
+                if os.path.exists(thumb_path(r["path"])):
+                    os.remove(thumb_path(r["path"]))
 
 def is_data(path):
     """De eigen gegevensmap, ook als die binnen de gedeelde schijf staat."""
@@ -398,7 +460,7 @@ def mount_root(path):
     """Hoogste map op dezelfde schijf, zodat verplaatsen direct gaat."""
     d = os.path.dirname(path)
     dev = os.stat(d).st_dev
-    while d != ROOT and os.stat(os.path.dirname(d)).st_dev == dev:
+    while d not in MOUNTS and d != os.sep and os.stat(os.path.dirname(d)).st_dev == dev:
         d = os.path.dirname(d)
     return d
 
@@ -498,7 +560,7 @@ def trash_list():
     with lock:
         rows = db.execute("SELECT * FROM trash ORDER BY deleted DESC, id DESC").fetchall()
     return [{"id": r["id"], "path": r["origin"], "size": r["size"], "deleted": r["deleted"]}
-            for r in rows]
+            for r in rows if available(r["origin"])]
 
 
 def restore_one(i):
@@ -606,6 +668,8 @@ def extract(ids):
 
 
 def folders(relpath):
+    if relpath == "" and ROOT == os.sep:
+        return [rel(m) for m in MOUNTS if printable(m)]
     base = full(relpath)
     with os.scandir(base) as it:
         return sorted((e.name for e in it if e.is_dir(follow_symlinks=False)

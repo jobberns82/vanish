@@ -187,7 +187,9 @@ def places():
     photos = lib.get_setting("folder", "")
     if os.path.basename(photos) == MOBILE:
         return photos, photos
-    mobile = os.path.join(os.path.dirname(photos), MOBILE) if photos else MOBILE
+    parent = os.path.dirname(photos)
+    # naast een toegevoegde map zelf kan niets: dan komt Mobiel erin
+    mobile = os.path.join(parent if lib.available(parent) else photos, MOBILE)
     return photos, mobile
 
 

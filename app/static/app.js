@@ -260,7 +260,7 @@ async function renderCompare() {
   const p = await api('compare/plan', {});
   if (mine !== renderId) return;
 
-  const path = f => f === null || f === undefined ? 'Nog niet gekozen' : '/photos' + (f ? '/' + f : '');
+  const path = f => f === null || f === undefined ? 'Nog niet gekozen' : '/' + f;
   const row = (key, label) => el('div', { className: 'side' }, el('b', {}, label), el('span', {}, path(cmp[key])),
     el('button', { onclick: () => pick(cmp[key] || '', 'Deze map kiezen', f => { cmp[key] = f; render(); }) }, 'Kies'));
   const changed = cmp.a !== p.a || cmp.b !== p.b;
@@ -372,9 +372,9 @@ async function renderSort() {
       if (await ask(`${nl(n)} bestanden verplaatsen naar datummappen?`, 'Sorteren')) await action('sort', {});
     } }, 'Sorteren'));
 
-  const path = f => '/photos' + (f ? '/' + f : '');
+  const path = f => '/' + f;
   const notes = [`Foto's: ${path(p.photos)} · Mobiel: ${path(p.mobile)}`,
-    !p.photos && 'Je hebt de hele gedeelde map gescand, daarom komt Mobiel erin te staan. Scan de fotomap zelf om Mobiel ernaast te krijgen.',
+    p.photos && p.mobile === p.photos + '/Mobiel' && 'Je hebt een hele toegevoegde map gescand, daarom komt Mobiel erin te staan. Scan een map daarbinnen om Mobiel ernaast te krijgen.',
     p.stale && `${p.stale} bestanden eerst opnieuw scannen.`,
     p.undated.length && `${p.undated.length} zonder opnamedatum blijven staan.`,
     p.broken && `${p.broken} kapotte bestanden blijven staan.`].filter(Boolean);
@@ -587,20 +587,22 @@ document.addEventListener('keydown', e => {
 /* map kiezen en scannen */
 let folder = '';
 async function browse(path) {
+  const { folders, up, pick: choosable } = await api('folders?path=' + encodeURIComponent(path));
   folder = path;
-  const { folders } = await api('folders?path=' + encodeURIComponent(path));
-  const parts = path ? path.split('/') : [];
-  $('#crumb').textContent = '/photos' + (path ? '/' + path : '');
+  $('#crumb').textContent = path ? '/' + path : folders.length ? 'Toegevoegde mappen' : 'Nog geen mappen toegevoegd. Voeg er een toe in de instellingen van de container.';
+  $('#pstart').disabled = !choosable;
   const li = (text, to) => el('li', { onclick: () => browse(to) }, text);
   $('#dirs').replaceChildren(
-    ...(parts.length ? [li('‹ Terug', parts.slice(0, -1).join('/'))] : []),
+    ...(path ? [li('‹ Terug', up)] : []),
     ...folders.map(f => li(f, path ? path + '/' + f : f)));
 }
 let picked = null;
 async function pick(from, label, done) {
   picked = done;
   $('#pstart').textContent = label;
-  try { await browse(from); } catch { await browse(''); }
+  try {
+    try { await browse(from); } catch { await browse(''); }
+  } catch (e) { return ask(e.message, 'Sluiten'); }
   $('#picker').showModal();
 }
 $('#scan').onclick = async () => pick((await api('folder')).folder, 'Deze map scannen',

@@ -260,8 +260,8 @@ def _move_group(pairs):
 
 def prune(folder, stop):
     """Ruimt mappen op die leeg zijn achtergebleven, tot aan stop."""
-    path, stop = lib.full(folder), lib.full(stop)
-    while path != stop and path.startswith(stop + os.sep):
+    path, stop = lib.full(folder), os.path.realpath(os.path.join(lib.ROOT, stop))
+    while path != stop and path not in lib.MOUNTS and lib.inside(path, stop):
         try:
             os.rmdir(path)
         except OSError:
