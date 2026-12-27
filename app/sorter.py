@@ -80,14 +80,14 @@ def graphic_reason(r, comment):
     return ""
 
 
-RULES = "2"  # ophogen als de herkenning wijzigt
+RULES = "3"  # ophogen als de herkenning wijzigt
 
 
 def reread_after_update():
     """Eerdere automatische oordelen vervallen; eigen keuzes (nophoto) blijven."""
     if lib.get_setting("rules") != RULES:
         with lib.lock, lib.db:
-            lib.db.execute("UPDATE files SET camera=NULL, graphic=NULL WHERE graphic<>''")
+            lib.db.execute("UPDATE files SET camera=NULL, graphic=NULL")
         lib.set_setting("rules", RULES)
 
 
@@ -115,14 +115,14 @@ def read():
                 pass
         found = {}
         try:
-            p = subprocess.run(["exiftool", "-j", "-Make", "-Model", "-UserComment", *paths],
+            p = subprocess.run(["exiftool", "-j", "-Make", "-Model", "-UserComment", "-SubSecTimeOriginal", *paths],
                                capture_output=True, timeout=600)
             for tags in json.loads(p.stdout.decode("utf-8", "replace") or "[]"):
                 found[tags.get("SourceFile")] = tags
         except (OSError, ValueError, subprocess.TimeoutExpired) as e:
             failed.append(f"{batch[0]['path']}: {e}")
         # elke regel krijgt een uitkomst, anders blijft het lezen zich herhalen
-        updates = [("", "", r["id"]) for r in batch if r not in paths.values()]
+        updates = [("", "", "", r["id"]) for r in batch if r not in paths.values()]
         for path, r in paths.items():
             tags = found.get(path, {})
             make, model = (str(tags.get(k, "")).strip() for k in ("Make", "Model"))
@@ -131,9 +131,9 @@ def read():
                 reason = "" if camera or r["kind"] == "raw" else graphic_reason(r, str(tags.get("UserComment", "")))
             except Exception:
                 reason = ""
-            updates.append((camera, reason, r["id"]))
+            updates.append((camera, reason, str(tags.get("SubSecTimeOriginal", "")).strip(), r["id"]))
         with lib.lock, lib.db:
-            lib.db.executemany("UPDATE files SET camera=?, graphic=? WHERE id=?", updates)
+            lib.db.executemany("UPDATE files SET camera=?, graphic=?, subsec=? WHERE id=?", updates)
         lib.job["done"] += len(batch)
     return {"read": len(rows), "failed": failed}
 

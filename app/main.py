@@ -12,11 +12,12 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 from PIL import Image, ImageOps
 
 import analyze
+import compare
 import library as lib
 import organize
 import sorter
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -245,6 +246,33 @@ def sortplan():
 @app.post("/api/sort")
 def sort():
     return background("Sorteren", sorter.sort, changes_files=True)
+
+
+@app.get("/api/compare")
+def compare_folders():
+    a, b = compare.folders()
+    return jsonify(a=a, b=b)
+
+
+@app.post("/api/compare/scan")
+def compare_scan():
+    if lib.job["running"] or lib.state["running"]:
+        return jsonify(error="Er loopt al een actie"), 409
+    try:
+        compare.scan(str(body().get("a", "")), str(body().get("b", "")))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(ok=True)
+
+
+@app.post("/api/compare/plan")
+def compare_plan():
+    return jsonify(**compare.plan(), unread=sorter.unread(), undo=last())
+
+
+@app.post("/api/compare/run")
+def compare_run():
+    return background("Vergelijken uitvoeren", compare.run, ids(), changes_files=True)
 
 
 @app.post("/api/event")

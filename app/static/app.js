@@ -64,7 +64,7 @@ let order = [];          // volgorde op het scherm, voor de viewer en shift-klik
 let lastClick = null;
 let running = false;
 
-const TABS = [['bad', 'Kapot'], ['doubt', 'Twijfel'], ['exact', 'Duplicaten'], ['similar', 'Gelijkend'],
+const TABS = [['bad', 'Kapot'], ['doubt', 'Twijfel'], ['exact', 'Duplicaten'], ['similar', 'Gelijkend'], ['compare', 'Vergelijken'],
   ['small', 'Lage resolutie'], ['blur', 'Onscherp'], ['graphic', 'Geen foto'], ['all', 'Alles'], ['sort', 'Sorteren'], ['rename', 'Hernoemen'], ['trash', 'Prullenbak']];
 
 const longEdge = i => Math.max(i.w, i.h);
@@ -85,7 +85,7 @@ function list(name) {
     default: return it;
   }
 }
-const count = name => name === 'rename' || name === 'sort' ? '' : name === 'trash' ? data.trash.length
+const count = name => name === 'rename' || name === 'sort' || name === 'compare' ? '' : name === 'trash' ? data.trash.length
   : data.groups[name] ? data.groups[name].length : list(name).length;
 
 async function load() {
@@ -181,6 +181,7 @@ function render() {
   if (tab === 'trash') return renderTrash();
   if (tab === 'rename') { renderBar(); return renderRename(); }
   if (tab === 'sort') { renderBar(); return renderSort(); }
+  if (tab === 'compare') { renderBar(); return renderCompare(); }
   if (tab === 'graphic' && data.unread) {
     renderBar();
     if (!busy && !running) return action('read', {});
@@ -240,6 +241,75 @@ function renderTrash() {
     return tr;
   }, 300);
   renderBar();
+}
+
+/* vergelijken */
+const KINDS = [['remove', 'Dubbel'], ['replace', 'Vervangen'], ['add', 'Aanvullen'], ['doubt', 'Twijfel']];
+let kind = 'remove';
+let flipped = new Set();   // afwijkingen van het voorstel: zeker staat aan, twijfel uit
+const chosen = i => i.sure !== flipped.has(i.id);
+const kindOf = i => i.sure ? i.action : 'doubt';
+let cmp = { a: null, b: null };
+
+async function renderCompare() {
+  const mine = renderId;
+  const set = await api('compare');
+  if (mine !== renderId) return;
+  cmp = { a: cmp.a ?? set.a, b: cmp.b ?? set.b };
+  if (data.unread && !busy && !running) return action('read', {});
+  const p = await api('compare/plan', {});
+  if (mine !== renderId) return;
+
+  const path = f => f === null || f === undefined ? 'Nog niet gekozen' : '/photos' + (f ? '/' + f : '');
+  const row = (key, label) => el('div', { className: 'side' }, el('b', {}, label), el('span', {}, path(cmp[key])),
+    el('button', { onclick: () => pick(cmp[key] || '', 'Deze map kiezen', f => { cmp[key] = f; render(); }) }, 'Kies'));
+  const changed = cmp.a !== p.a || cmp.b !== p.b;
+  const start = el('button', { className: p.ready && !changed ? '' : 'primary', disabled: cmp.a === null || cmp.b === null || running, onclick: async () => {
+    try { await api('compare/scan', cmp); } catch (e) { return ask(e.message, 'Sluiten'); }
+    flipped.clear(); running = true; poll();
+  } }, p.ready && !changed ? 'Opnieuw vergelijken' : 'Vergelijken');
+  const content = $('#content');
+  content.replaceChildren(el('div', { className: 'card sides' }, row('a', 'A · hoofdopslag'), row('b', 'B · opruimen'), el('div', { className: 'go' }, start)));
+  $('#tools').replaceChildren();
+  if (running) return content.append(el('p', { className: 'note' }, 'Bezig met scannen. Het voorstel verschijnt als de scan klaar is.'));
+  if (!p.ready || changed) return;
+
+  const of = k => p.items.filter(i => kindOf(i) === k);
+  if (!of(kind).length) kind = (KINDS.find(([k]) => of(k).length) || KINDS[0])[0];
+  const picked = () => p.items.filter(chosen);
+  const go = el('button', { className: 'primary', onclick: async () => {
+    const list = picked(), n = k => list.filter(i => i.action === k).length;
+    const text = `${nl(n('remove'))} dubbele uit B naar de prullenbak\n${nl(n('replace'))} in A vervangen door de betere uit B\n${nl(n('add'))} van B naar A verplaatsen`;
+    if (await ask(text, 'Uitvoeren')) { flipped.clear(); await action('compare/run', { ids: list.map(i => i.id) }); }
+  } });
+  const count = () => { go.textContent = `Uitvoeren (${nl(picked().length)})`; go.disabled = !picked().length; };
+  count();
+  $('#tools').replaceChildren(el('div', { className: 'switch' }, ...KINDS.map(([k, label]) =>
+      el('button', { className: k === kind ? 'on' : '', disabled: !of(k).length, onclick: () => { kind = k; drawnFor = ''; render(); } }, `${label} ${nl(of(k).length)}`))),
+    el('span', { className: 'grow' }), ...undoButton(p.undo), go);
+  content.append(el('p', { className: 'note' }, `Alleen in B en niet in een periode van A: ${nl(p.only)} blijven staan.` +
+    (p.skipped ? ` ${nl(p.skipped)} kapotte bestanden en niet-foto's blijven ook staan.` : '')));
+
+  const list = of(kind);
+  if (!list.length) return content.append(el('div', { className: 'card empty' }, p.items.length ? 'Niets in deze lijst' : 'Niets te doen'));
+  const all = on => () => { list.forEach(i => (i.sure === on) ? flipped.delete(i.id) : flipped.add(i.id)); render(); };
+  content.append(el('p', { className: 'note' }, el('button', { onclick: all(true) }, 'Alles aan'), ' ', el('button', { onclick: all(false) }, 'Alles uit')));
+  const card = el('div', { className: 'card' });
+  content.append(card);
+  order = list.flatMap(i => i.aid ? [i.id, i.aid] : [i.id]);
+  const shot = (tag, id, v, file, w, h, size, status) => el('div', { className: 'shot' },
+    el('img', { loading: 'lazy', alt: '', src: `/api/thumb/${id}?v=${v}`, onclick: e => { e.preventDefault(); view(id); } }),
+    el('div', {}, el('span', {}, el('b', {}, tag + ' '), file),
+      el('small', { className: status === 2 ? 'bad' : status ? 'warn' : '' }, `${w} × ${h} · ${bytes(size)}${status === 2 ? ' · kapot' : status ? ' · twijfel' : ''}`)));
+  const WHAT = { remove: 'Weg uit B', replace: 'B vervangt A', add: 'Naar A' };
+  fill(card, list, i => {
+    const box = el('input', { type: 'checkbox', checked: chosen(i), ariaLabel: WHAT[i.action] });
+    box.onchange = () => { box.checked === i.sure ? flipped.delete(i.id) : flipped.add(i.id); count(); };
+    return el('label', { className: 'match' }, box, shot('B', i.id, i.bv, i.b, i.bw, i.bh, i.bs, i.bstate),
+      el('span', { className: 'verb' }, WHAT[i.action]),
+      i.a ? shot(i.a.startsWith(p.a ? p.a + '/' : '') ? 'A' : 'B', i.aid, i.av, i.a, i.aw, i.ah, i.as, i.astate)
+        : el('div', { className: 'shot' }, el('div', {}, el('span', {}, el('b', {}, 'A '), i.target), el('small', {}, 'ontbreekt nu'))));
+  }, 100);
 }
 
 /* hernoemen */
@@ -526,13 +596,17 @@ async function browse(path) {
     ...(parts.length ? [li('‹ Terug', parts.slice(0, -1).join('/'))] : []),
     ...folders.map(f => li(f, path ? path + '/' + f : f)));
 }
-$('#scan').onclick = async () => {
-  const last = (await api('folder')).folder;
-  try { await browse(last); } catch { await browse(''); }
+let picked = null;
+async function pick(from, label, done) {
+  picked = done;
+  $('#pstart').textContent = label;
+  try { await browse(from); } catch { await browse(''); }
   $('#picker').showModal();
-};
+}
+$('#scan').onclick = async () => pick((await api('folder')).folder, 'Deze map scannen',
+  async path => { await api('scan', { folder: path }); running = true; poll(); });
 $('#pcancel').onclick = () => $('#picker').close();
-$('#pstart').onclick = async () => { $('#picker').close(); await api('scan', { folder }); running = true; poll(); };
+$('#pstart').onclick = () => { $('#picker').close(); picked(folder); };
 $('#cancel').onclick = () => api('cancel', {});
 
 let timer, lastLoad = 0;
@@ -553,6 +627,7 @@ async function poll() {
     }
     timer = setTimeout(poll, 1000);
   } else if (running) {
+    running = false;
     await load();
     const notes = [s.error && 'Scan gestopt: ' + s.error, s.skipped && `${s.skipped} bestand(en) overgeslagen: niet te openen of ongeldige naam.`].filter(Boolean);
     if (notes.length) ask(notes.join(' '), 'Sluiten');

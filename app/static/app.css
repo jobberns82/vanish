@@ -36,7 +36,7 @@ header,main{max-width:1200px;margin:0 auto;padding:0 16px}
 header{display:flex;justify-content:space-between;align-items:center;padding-top:14px;padding-bottom:12px}
 .right{display:flex;gap:8px;align-items:center}
 nav{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin-bottom:10px}
-nav button{border:0;border-radius:0;background:none;border-bottom:2px solid transparent;color:var(--soft);padding:9px 10px}
+nav button{border:0;border-radius:0;background:none;border-bottom:2px solid transparent;color:var(--soft);padding:9px 7px}
 nav button.on{color:var(--text);border-bottom-color:var(--accent);font-weight:600}
 nav b{font-weight:600;font-size:12px;margin-left:4px;color:var(--soft)}
 #progress{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:10px}
@@ -120,3 +120,23 @@ h2{font-size:17px;margin-bottom:8px}
 .day .what input{padding:6px 10px;max-width:420px}
 .day small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:700px){.day{flex-wrap:wrap;gap:6px}.day .when{width:100%;flex-direction:row;justify-content:space-between}.day .what{flex-basis:100%}.card.day .grow{flex:1}}
+
+.sides{display:flex;flex-direction:column;gap:8px;padding:12px 14px;margin-bottom:10px}
+.side{display:flex;gap:12px;align-items:center}
+.side b{width:130px;flex:none}
+.side span{flex:1;min-width:0;word-break:break-all}
+.go{display:flex;justify-content:flex-end}
+.match{display:grid;grid-template-columns:20px minmax(0,1fr) 90px minmax(0,1fr);gap:12px;align-items:center;padding:7px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.match:last-child{border:0}
+.shot{display:flex;gap:10px;align-items:center;min-width:0}
+.shot img{width:64px;height:48px;flex:none;object-fit:cover;border-radius:5px;background:var(--bg)}
+.shot>div{min-width:0;display:flex;flex-direction:column}
+.shot span{word-break:break-all;font-size:13px}
+.shot small{color:var(--soft);font-size:12px}
+.shot small.bad{color:var(--bad)}
+.shot small.warn{color:var(--warn)}
+.verb{text-align:center;color:var(--accent);font-weight:600;font-size:12px}
+#asktext{white-space:pre-line}
+@media(max-width:700px){.match{grid-template-columns:20px minmax(0,1fr);gap:6px 10px}.match>.shot,.match>.verb{grid-column:2}.verb{text-align:left}.side{flex-wrap:wrap}.side b{width:100%}}
+.switch{max-width:100%;overflow-x:auto}
+@media(max-width:420px){.switch button{padding:4px 9px}}

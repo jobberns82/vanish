@@ -38,7 +38,7 @@ with lock, db:
         db.execute("ALTER TABLE files ADD COLUMN rev INTEGER DEFAULT 0")
     # camera en graphic: NULL = nog niet gelezen; nophoto: eigen keuze van de gebruiker
     have = [c["name"] for c in db.execute("PRAGMA table_info(files)")]
-    for column, kind in (("camera", "TEXT"), ("graphic", "TEXT"), ("nophoto", "INTEGER")):
+    for column, kind in (("camera", "TEXT"), ("graphic", "TEXT"), ("nophoto", "INTEGER"), ("subsec", "TEXT")):
         if column not in have:
             db.execute(f"ALTER TABLE files ADD COLUMN {column} {kind}")
     db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
@@ -142,23 +142,23 @@ def walk(folder):
                     yield p
 
 
-def start_scan(folder):
+def start_scan(*folders, done=None):
     with lock:
         if state["running"]:
             return False
         state.update(running=True, total=0, done=0, current="", skipped=0, error="")
     cancel.clear()
-    threading.Thread(target=_scan, args=(full(folder),), daemon=True).start()
+    threading.Thread(target=_scan, args=([full(f) for f in folders], done), daemon=True).start()
     return True
 
 
-def _scan(folder):
+def _scan(folders, done=None):
     try:
         with lock:
             known = {r["path"]: (r["size"], r["mtime"], r["version"])
                      for r in db.execute("SELECT path,size,mtime,version FROM files")}
         jobs, seen = queue.Queue(), set()
-        for p in walk(folder):
+        for p in (p for folder in folders for p in walk(folder)):
             if cancel.is_set():
                 return
             r = rel(p)
@@ -202,13 +202,15 @@ def _scan(folder):
             t.join()
 
         if not cancel.is_set():
-            prefix = "" if folder == ROOT else rel(folder) + os.sep
             with lock, db:
+                prefix = tuple("" if f == ROOT else rel(f) + os.sep for f in folders)
                 for r in known:
                     if r.startswith(prefix) and r not in seen and not os.path.exists(os.path.join(ROOT, r)):
                         db.execute("DELETE FROM files WHERE path=?", (r,))
             state["finished"] = time.time()
             set_setting("finished", str(state["finished"]))
+            if done:
+                done()
     except Exception as e:
         state["error"] = str(e)
     finally:
@@ -225,7 +227,7 @@ def _store(r, p, st, res):
                       version=excluded.version, status=excluded.status, reasons=excluded.reasons,
                       width=excluded.width, height=excluded.height, sha=excluded.sha,
                       hash=excluded.hash, sharp=excluded.sharp, taken=excluded.taken,
-                      preview=excluded.preview, camera=NULL, graphic=NULL,
+                      preview=excluded.preview, camera=NULL, graphic=NULL, subsec=NULL,
                       approved=CASE WHEN files.sha=excluded.sha THEN files.approved ELSE 0 END""",
                    (r, st.st_size, st.st_mtime, analyze.VERSION, analyze.kind_of(p), res["status"],
                     json.dumps(res["reasons"]), res["width"], res["height"], res["sha"],
@@ -430,6 +432,14 @@ def sidecars(path, listings=None):
     return found
 
 
+def _keep_thumb(origin, stored):
+    """Miniatuur mee bewaren: op de oude plek kan een ander bestand komen."""
+    before, after = thumb_path(origin), thumb_path(stored)
+    if os.path.exists(before):
+        os.makedirs(os.path.dirname(after), exist_ok=True)
+        shutil.copyfile(before, after)
+
+
 def _move_to_trash(path, meta):
     base = mount_root(path)
     folder = os.path.join(base, TRASH, uuid.uuid4().hex)
@@ -453,8 +463,9 @@ def _move_to_trash(path, meta):
             give_owner(folder, base)
             target = os.path.join(folder, os.path.basename(path))
             os.rename(path, target)
-        db.execute("INSERT INTO trash(origin,stored,size,deleted,meta) VALUES(?,?,?,?,?)",
-                   (rel(path), rel(target), size, time.time(), meta))
+        _keep_thumb(rel(path), rel(target))
+        return db.execute("INSERT INTO trash(origin,stored,size,deleted,meta) VALUES(?,?,?,?,?)",
+                          (rel(path), rel(target), size, time.time(), meta)).lastrowid
 
 
 def trash(ids, with_pair):
@@ -490,28 +501,40 @@ def trash_list():
             for r in rows]
 
 
+def restore_one(i):
+    """Zet een bestand terug uit de prullenbak."""
+    with lock:
+        t = db.execute("SELECT * FROM trash WHERE id=?", (i,)).fetchone()
+    if not t:
+        raise OSError(0, "staat niet meer in de prullenbak")
+    src, dst = full(t["stored"]), full(t["origin"])
+    if os.path.exists(dst):
+        raise OSError(0, "er staat al een bestand op deze plek")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    os.rename(src, dst)
+    _rmdir(os.path.dirname(src))
+    kept = thumb_path(t["stored"])
+    if os.path.exists(kept):
+        os.makedirs(os.path.dirname(thumb_path(t["origin"])), exist_ok=True)
+        os.replace(kept, thumb_path(t["origin"]))
+    with lock, db:
+        db.execute("DELETE FROM trash WHERE id=?", (i,))
+        if t["meta"]:
+            m = json.loads(t["meta"])
+            m.pop("id", None)
+            db.execute(f'INSERT OR REPLACE INTO files({",".join(m)}) VALUES({",".join("?" * len(m))})',
+                       list(m.values()))
+
+
 def restore(ids):
     done, failed = 0, []
     for i in track(ids):
         with lock:
-            t = db.execute("SELECT * FROM trash WHERE id=?", (i,)).fetchone()
+            t = db.execute("SELECT origin FROM trash WHERE id=?", (i,)).fetchone()
         if not t:
             continue
         try:
-            src, dst = full(t["stored"]), full(t["origin"])
-            if os.path.exists(dst):
-                failed.append(f'{t["origin"]}: er staat al een bestand op deze plek')
-                continue
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            os.rename(src, dst)
-            _rmdir(os.path.dirname(src))
-            with lock, db:
-                db.execute("DELETE FROM trash WHERE id=?", (i,))
-                if t["meta"]:
-                    m = json.loads(t["meta"])
-                    m.pop("id", None)
-                    db.execute(f'INSERT OR REPLACE INTO files({",".join(m)}) VALUES({",".join("?" * len(m))})',
-                               list(m.values()))
+            restore_one(i)
             done += 1
         except OSError as e:
             failed.append(f'{t["origin"]}: {e.strerror}')
@@ -533,6 +556,8 @@ def purge(ids):
             if os.path.exists(path):
                 os.remove(path)
             _rmdir(os.path.dirname(path))
+            if os.path.exists(thumb_path(t["stored"])):
+                os.remove(thumb_path(t["stored"]))
             thumb = thumb_path(t["origin"])
             if os.path.exists(thumb) and not os.path.exists(full(t["origin"])):
                 os.remove(thumb)

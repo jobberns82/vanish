@@ -2,6 +2,7 @@
 import errno
 import os
 import re
+import shutil
 import subprocess
 import time
 import uuid
@@ -20,6 +21,8 @@ with lib.lock, lib.db:
         id INTEGER PRIMARY KEY, batch TEXT, old TEXT, new TEXT, done REAL)""")
     if "what" not in [c["name"] for c in lib.db.execute("PRAGMA table_info(renames)")]:
         lib.db.execute("ALTER TABLE renames ADD COLUMN what TEXT DEFAULT 'hernoemen'")
+    if "trash" not in [c["name"] for c in lib.db.execute("PRAGMA table_info(renames)")]:
+        lib.db.execute("ALTER TABLE renames ADD COLUMN trash INTEGER")
 
 
 # ---------------------------------------------------------------- draaien
@@ -199,6 +202,29 @@ def plan(ids=None):
     return {"groups": groups, "undated": undated, "stale": stale, "unchanged": unchanged}
 
 
+def _digest(path):
+    h = analyze.hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.digest()
+
+
+def _copy_across(src, dst):
+    """Naar een andere schijf: kopiëren, controleren en dan pas het origineel weg."""
+    part = dst + ".vanish-deel"
+    try:
+        shutil.copy2(src, part)
+        if _digest(src) != _digest(part):
+            raise OSError(0, "kopie is niet gelijk aan het origineel")
+        lib.give_owner(part, src)
+        os.rename(part, dst)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+    os.remove(src)
+
+
 def _move(old, new):
     """Verplaatst één bestand en werkt de index bij. Overschrijft nooit."""
     src, dst = lib.full(old), lib.full(new)
@@ -208,9 +234,9 @@ def _move(old, new):
     try:
         os.rename(src, dst)
     except OSError as e:
-        if e.errno == errno.EXDEV:
-            raise OSError(e.errno, "de doelmap staat op een andere schijf")
-        raise
+        if e.errno != errno.EXDEV:
+            raise
+        _copy_across(src, dst)
     with lib.lock, lib.db:
         lib.db.execute("DELETE FROM files WHERE path=?", (new,))
         lib.db.execute("UPDATE files SET path=? WHERE path=?", (new, old))
@@ -280,11 +306,14 @@ def undo():
     done, failed = 0, []
     for r in lib.track(rows):
         try:
-            _move(r["new"], r["old"])
+            if r["trash"]:
+                lib.restore_one(r["trash"])
+            else:
+                _move(r["new"], r["old"])
+                prune(os.path.dirname(r["new"]) or ".", ".")
             done += 1
             with lib.lock, lib.db:
                 lib.db.execute("DELETE FROM renames WHERE id=?", (r["id"],))
-            prune(os.path.dirname(r["new"]) or ".", ".")
         except (OSError, ValueError) as e:
-            failed.append(f"{r['new']}: {getattr(e, 'strerror', None) or e}")
+            failed.append(f"{r['old']}: {getattr(e, 'strerror', None) or e}")
     return {"restored": done, "failed": failed}
