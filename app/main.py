@@ -17,7 +17,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -297,6 +297,9 @@ def compare_scan():
 
 @app.post("/api/compare/plan")
 def compare_plan():
+    limit = body().get("damage")
+    if isinstance(limit, int) and 0 <= limit <= 100:
+        lib.set_setting("cmp_damage", str(limit))
     return jsonify(**compare.plan(), unread=sorter.unread(), undo=last("vergelijken"))
 
 

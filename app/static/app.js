@@ -312,7 +312,7 @@ async function renderCompare() {
   if (mine !== renderId) return;
   cmp = { a: cmp.a ?? set.a, b: cmp.b ?? set.b };
   if (data.unread && !busy && !running) return action('read', {});
-  const p = await api('compare/plan', {});
+  const p = await api('compare/plan', { damage: Number(store.get('cmpdamage', 10)) });
   if (mine !== renderId) return;
 
   const path = f => f === null || f === undefined ? 'Nog niet gekozen' : '/' + f;
@@ -345,6 +345,7 @@ async function renderCompare() {
   content.append(el('p', { className: 'note' }, `Alleen in B en niet in een periode van A: ${nl(p.only)} blijven staan.` +
     (p.skipped ? ` ${nl(p.skipped)} kapotte bestanden en niet-foto's blijven ook staan.` : '')));
 
+  content.append(el('p', { className: 'note range' }, ...slider('Kapot uit B meenemen tot', 'cmpdamage', 0, 50, 1, 10, v => v + '% schade')));
   const list = of(kind);
   if (!list.length) return content.append(el('div', { className: 'card empty' }, p.items.length ? 'Niets in deze lijst' : 'Niets te doen'));
   const all = on => () => { list.forEach(i => (i.sure === on) ? flipped.delete(i.id) : flipped.add(i.id)); render(); };

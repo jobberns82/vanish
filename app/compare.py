@@ -1,6 +1,7 @@
 """Twee mappen vergelijken: A is de hoofdopslag, B wordt opgeruimd en vult A aan."""
 import bisect
 import os
+import json
 import re
 import time
 import uuid
@@ -80,6 +81,37 @@ def look(a, b):
     diff = np.abs(small[0] - small[1])
     blocks = diff.reshape(8, 12, 8, 12, 3).mean(axis=(1, 3, 4))
     return bool(diff.mean() < 5 and blocks.max() < 18), float((blocks < 6).mean())
+
+
+def intact_same(b, a):
+    """Is wat er van een kapotte foto over is gelijk aan hetzelfde deel van a?"""
+    try:
+        small = []
+        for r in (b, a):
+            with Image.open(lib.thumb_path(r["path"])) as im:
+                small.append(np.asarray(im.convert("RGB").resize((96, 96), Image.BOX), dtype=np.int16))
+    except OSError:
+        return False
+    grey = (np.abs(small[0] - 128) <= 3).all(axis=2).reshape(8, 12, 8, 12).mean(axis=(1, 3)) > 0.05   # ook half grijze blokken tellen niet mee
+    diff = np.abs(small[0] - small[1]).reshape(8, 12, 8, 12, 3).mean(axis=(1, 3, 4))
+    intact = ~grey
+    # minstens een tiende van het beeld moet er nog zijn, en dat deel moet kloppen
+    return bool(intact.mean() >= 0.1 and (diff[intact] < 6).mean() >= 0.9)
+
+
+def damage(r):
+    """Aandeel grijs of uitgesmeerd in procenten; None als de schade niet te meten is."""
+    reasons = json.loads(r["reasons"] or "[]")
+    if "Plotselinge kleurverschuiving" in reasons:
+        return None
+    found = [int(m[1]) for x in reasons
+             if (m := re.search(r"(?:vlak onderaan|vlakken|grijs vlak|strook onderaan) \((\d+)%\)", x))]
+    return max(found) if found else None
+
+
+def max_damage():
+    """Tot welke schade een kapotte foto uit B nog naar A mag."""
+    return int(lib.get_setting("cmp_damage") or 10)
 
 
 def same_camera(a, b):
@@ -177,6 +209,9 @@ class Main:
                         continue  # reeksopname: ander beeld in dezelfde seconde
                     if not same_shape(a, b):
                         continue
+                    if state(b) == 2 and state(a) < 2 and intact_same(b, a):
+                        found.append((stem(a) != stem(b), distance(a, b), -pixels(a), a["id"], a))
+                        continue
                     d = distance(a, b)
                     same, part = look(a, b)
                     if same and d <= NEAR:
@@ -264,7 +299,10 @@ def plan():
         if a is not None:
             exact = a["sha"] == b["sha"]
             if state(b) == 2 and not exact:
-                out["skipped"] += 1
+                if state(a) < 2:  # A heeft een goede versie
+                    item("remove", b, a, sure and state(a) == 0)
+                else:
+                    out["skipped"] += 1
             elif not exact and better(b, a) and a["id"] not in replaced:
                 replaced.add(a["id"])
                 target = os.path.splitext(a["path"])[0] + os.path.splitext(b["path"])[1]
@@ -275,7 +313,7 @@ def plan():
             else:
                 item("remove", b, a, sure)
             continue
-        if state(b) == 2 or b["graphic"]:
+        if b["graphic"]:
             out["skipped"] += 1
             continue
         rest.append((b, alike))
@@ -284,8 +322,12 @@ def plan():
     own = Main([b for b, _ in rest])
     for b, alike in rest:
         twin, sure, _ = own.match(b, kept)
-        if twin is not None:
+        broken = state(b) == 2
+        if twin is not None and (not broken or b["sha"] == twin["sha"] or state(twin) < 2):
             item("remove", b, twin, sure)
+            continue
+        if broken and (damage(b) is None or damage(b) >= max_damage()):
+            out["skipped"] += 1
             continue
         kept.add(b["id"])
         # lijkt op een foto van hetzelfde moment in A, maar niet aantoonbaar gelijk: laten staan
@@ -295,7 +337,7 @@ def plan():
             continue
         if b["kind"] == "raw" and folder not in raw_beside:
             folder = os.path.join(folder, "RAW")
-        item("add", b, None, sure, os.path.join(folder, os.path.basename(b["path"])))
+        item("add", b, None, sure and not broken, os.path.join(folder, os.path.basename(b["path"])))
     out["items"].sort(key=lambda i: i["b"])
     return out
 

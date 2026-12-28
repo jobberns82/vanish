@@ -143,3 +143,4 @@ h2{font-size:17px;margin-bottom:8px}
 @media(max-width:700px){.match{grid-template-columns:20px minmax(0,1fr);gap:6px 10px}.match>.shot,.match>.verb{grid-column:2}.verb{text-align:left}.side{flex-wrap:wrap}.side b{width:100%}}
 .switch{max-width:100%;overflow-x:auto}
 @media(max-width:420px){.switch button{padding:4px 9px}}
+.note.range{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
