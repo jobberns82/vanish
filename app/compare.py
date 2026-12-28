@@ -40,7 +40,7 @@ def pixels(r):
 
 
 def state(r):
-    return 0 if r["approved"] else r["status"]
+    return r["status"]
 
 
 def better(b, a):
@@ -103,7 +103,7 @@ class Main:
         self.line = {False: [], True: []}
         for r in rows:
             moment = sorter.moment_of(r)
-            if moment and state(r) < 2 and not lib.not_photo(r):
+            if moment and state(r) < 2 and not r["graphic"]:
                 self.line[phone(r)].append((moment, lib.home_folder(r["path"]), r))
         for line in self.line.values():
             line.sort(key=lambda x: x[0])
@@ -204,7 +204,7 @@ def plan():
             else:
                 item("remove", b, a, sure)
             continue
-        if state(b) == 2 or lib.not_photo(b):
+        if state(b) == 2 or b["graphic"]:
             out["skipped"] += 1
             continue
         if b["sha"] in added:

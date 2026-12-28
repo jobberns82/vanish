@@ -170,7 +170,10 @@ def plan(ids=None):
     wanted = set(ids) if ids else None
     disk = Folders()
     groups, undated, stale, unchanged, order = [], [], 0, 0, []
+    folder = lib.tab_folder("rename")
     for members in shots():
+        if not wanted:
+            members = [r for r in members if lib.in_folder(r["path"], folder)]
         if wanted and not any(r["id"] in wanted for r in members):
             continue
         usable = [r for r in members if r["status"] < 2 or r["approved"]]
@@ -293,14 +296,14 @@ def rename(ids=None):
     return {"renamed": done, "failed": failed}
 
 
-def last_batch():
+def last_batch(what):
     with lib.lock:
-        return lib.db.execute("""SELECT batch, what, COUNT(*) AS count FROM renames
-            WHERE batch=(SELECT batch FROM renames ORDER BY id DESC LIMIT 1)""").fetchone()
+        return lib.db.execute("""SELECT batch, COUNT(*) AS count FROM renames
+            WHERE batch=(SELECT batch FROM renames WHERE what=? ORDER BY id DESC LIMIT 1)""", (what,)).fetchone()
 
 
-def undo():
-    batch = last_batch()["batch"]
+def undo(what):
+    batch = last_batch(what)["batch"]
     with lib.lock:
         rows = lib.db.execute("SELECT * FROM renames WHERE batch=? ORDER BY id DESC", (batch,)).fetchall()
     done, failed = 0, []

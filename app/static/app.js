@@ -56,7 +56,7 @@ async function api(path, body) {
   return j;
 }
 
-let data = { items: [], groups: { exact: [], similar: [] }, trash: [] };
+let data = { items: [], groups: { exact: [], similar: [] }, folders: {}, trash: [] };
 let byId = new Map();
 let tab = 'bad';
 let selected = new Set();
@@ -74,8 +74,9 @@ const bytes = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? (n / 1e6).
 const base = p => p.slice(p.lastIndexOf('/') + 1);
 const date = t => new Date(t * 1000).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' });
 
+const inFolder = (i, f) => f !== undefined && (f === '' || i.path.startsWith(f + '/'));
 function list(name) {
-  const it = data.items;
+  const it = data.items.filter(i => inFolder(i, data.folders[name]));
   switch (name) {
     case 'bad': return it.filter(i => i.status === 2);
     case 'doubt': return it.filter(i => i.status === 1);
@@ -86,6 +87,7 @@ function list(name) {
   }
 }
 const count = name => name === 'rename' || name === 'sort' || name === 'compare' ? '' : name === 'trash' ? data.trash.length
+  : data.folders[name] === undefined ? ''
   : data.groups[name] ? data.groups[name].length : list(name).length;
 
 async function load() {
@@ -172,11 +174,17 @@ function render() {
   }, label, el('b', {}, String(count(k))))));
   renderId++;
 
+  renderWhere();
   const tools = $('#tools'), content = $('#content');
   tools.replaceChildren();
   content.replaceChildren();
   order = [];
 
+  const scanned = data.folders[tab] !== undefined;
+  if (!scanned && tab !== 'trash' && tab !== 'compare' && !(tab === 'rename' && renameIds.length)) {
+    empty('Kies een map om te scannen.');
+    return renderBar();
+  }
   if (data.groups[tab]) return renderGroups(data.groups[tab]);
   if (tab === 'trash') return renderTrash();
   if (tab === 'rename') { renderBar(); return renderRename(); }
@@ -203,11 +211,27 @@ function render() {
     content.append(grid);
     fill(grid, items, i => tile(i), 200);
   } else {
-    empty(data.items.length ? 'Niets gevonden' : 'Nog geen scan. Kies Scannen en selecteer een map.');
+    empty('Niets gevonden');
   }
   renderBar();
 }
 const empty = text => $('#content').append(el('div', { className: 'card empty' }, text));
+
+function renderWhere() {
+  const box = $('#where'), f = data.folders[tab];
+  box.hidden = tab === 'trash' || tab === 'compare';
+  if (box.hidden) return;
+  box.replaceChildren(el('span', {}, f === undefined ? 'Nog niet gescand' : '/' + f),
+    el('button', { className: f === undefined ? 'primary' : '', disabled: scanning, onclick: () => scanTab(tab) },
+      f === undefined ? 'Kies map en scan' : 'Andere map of opnieuw'));
+}
+const scanTab = name => pick(data.folders[name] || '', 'Deze map scannen', async path => {
+  try { await api('scan', { folder: path, tab: name }); } catch (e) { return ask(e.message, 'Sluiten'); }
+  selected.clear();
+  running = true;
+  await load();
+  poll();
+});
 
 function renderGroups(groups) {
   if (groups.length) {
@@ -339,7 +363,7 @@ async function renderRename() {
 }
 
 const undoButton = u => u.count ? [el('button', { onclick: async () => {
-  if (await ask(`De laatste keer ${u.what} (${u.count} bestanden) ongedaan maken?`, 'Ongedaan maken')) await action('undo', {});
+  if (await ask(`De laatste keer ${u.what} (${u.count} bestanden) ongedaan maken?`, 'Ongedaan maken')) await action('undo', { what: u.what });
 } }, 'Ongedaan maken')] : [];
 
 function moveList(groups) {
@@ -380,12 +404,12 @@ async function renderSort() {
     p.broken && `${p.broken} kapotte bestanden blijven staan.`].filter(Boolean);
   const content = $('#content');
   content.replaceChildren(...notes.map(n => el('p', { className: 'note' }, n)));
-  if (!p.days.length && !p.graphics.count) return empty('Niets te sorteren. Scan eerst een map.');
+  if (!p.days.length && !p.graphics.count) return empty('Niets te sorteren');
   if (allMoves) return total ? moveList(p.groups) : empty('Alles staat al op zijn plek');
 
   if (p.graphics.count) content.append(el('div', { className: 'card day' },
     el('b', {}, 'Screenshots en logo\'s'), el('span', { className: 'grow' }), el('span', {}, `${nl(p.graphics.count)} bestanden`),
-    el('button', { onclick: () => { tab = 'graphic'; render(); } }, 'Bekijken')));
+    el('button', { onclick: async () => { await api('view-folder', { tab: 'graphic', source: 'sort' }); tab = 'graphic'; await load(); } }, 'Bekijken')));
   if (!p.days.length) return;
   content.append(el('p', { className: 'note' }, 'Geef een dag een naam. Dagen vlak na elkaar met dezelfde naam komen samen in één map.'));
   const card = el('div', { className: 'card' });
@@ -605,18 +629,16 @@ async function pick(from, label, done) {
   } catch (e) { return ask(e.message, 'Sluiten'); }
   $('#picker').showModal();
 }
-$('#scan').onclick = async () => pick((await api('folder')).folder, 'Deze map scannen',
-  async path => { await api('scan', { folder: path }); running = true; poll(); });
 $('#pcancel').onclick = () => $('#picker').close();
 $('#pstart').onclick = () => { $('#picker').close(); picked(folder); };
 $('#cancel').onclick = () => api('cancel', {});
 
-let timer, lastLoad = 0;
+let timer, lastLoad = 0, scanning = false;
 async function poll() {
   clearTimeout(timer);
   const s = await api('status');
   $('#progress').hidden = !s.running;
-  $('#scan').disabled = s.running;
+  if (scanning !== s.running) { scanning = s.running; renderWhere(); }
   if (s.running) {
     $('#ptext').textContent = s.total ? `${s.done} van ${s.total} onderzocht` : 'Foto\'s zoeken';
     $('#pbar').max = s.total || 1;

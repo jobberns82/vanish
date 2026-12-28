@@ -17,7 +17,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -141,9 +141,14 @@ def status():
     return jsonify(**lib.state, job=lib.job)
 
 
+TABS = ("bad", "doubt", "exact", "similar", "small", "blur", "graphic", "all", "sort", "rename")
+
+
 @app.get("/api/data")
 def data():
-    return jsonify(items=lib.items(), groups=lib.groups(), trash=lib.trash_list(), unread=sorter.unread())
+    folders = {t: f for t in TABS if (f := lib.tab_folder(t)) is not None}
+    return jsonify(items=lib.items(), groups={t: lib.groups(t) for t in ("exact", "similar")}, folders=folders,
+                   trash=lib.trash_list(), unread=sorter.unread())
 
 
 @app.get("/api/folders")
@@ -159,20 +164,29 @@ def folders():
 @app.post("/api/scan")
 def scan():
     try:
-        folder = str(body().get("folder", ""))
+        folder, tab = str(body().get("folder", "")), body().get("tab")
+        if tab not in TABS:
+            abort(400)
         if not os.path.isdir(lib.full(folder)):
             abort(400)
         if lib.job["running"]:
             return jsonify(error="Er loopt al een actie"), 409
-        lib.set_setting("folder", folder)
-        return jsonify(ok=lib.start_scan(folder))
+        if not lib.start_scan(folder):
+            return jsonify(error="Er loopt al een scan"), 409
+        lib.set_setting("tab:" + tab, folder)
+        return jsonify(ok=True)
     except ValueError:
         abort(400)
 
 
-@app.get("/api/folder")
-def folder():
-    return jsonify(folder=lib.get_setting("folder", ""))
+@app.post("/api/view-folder")
+def view_folder():
+    """Laat een ander tabblad dezelfde, al gescande map tonen."""
+    tab, source = body().get("tab"), body().get("source")
+    if tab not in TABS or source not in TABS or lib.tab_folder(source) is None:
+        abort(400)
+    lib.set_setting("tab:" + tab, lib.tab_folder(source))
+    return jsonify(ok=True)
 
 
 @app.post("/api/cancel")
@@ -224,14 +238,14 @@ def rotate():
     return background("Draaien", organize.rotate, ids(), int(body().get("turns", 1)), changes_files=True)
 
 
-def last():
-    batch = organize.last_batch()
-    return {"count": batch["count"], "what": batch["what"]}
+def last(what):
+    batch = organize.last_batch(what)
+    return {"count": batch["count"], "what": what}
 
 
 @app.post("/api/plan")
 def plan():
-    return jsonify(**organize.plan(ids() or None), undo=last())
+    return jsonify(**organize.plan(ids() or None), undo=last("hernoemen"))
 
 
 @app.post("/api/rename")
@@ -241,7 +255,7 @@ def rename():
 
 @app.post("/api/sortplan")
 def sortplan():
-    return jsonify(**sorter.plan(), unread=sorter.unread(), undo=last())
+    return jsonify(**sorter.plan(), unread=sorter.unread(), undo=last("sorteren"))
 
 
 @app.post("/api/sort")
@@ -268,7 +282,7 @@ def compare_scan():
 
 @app.post("/api/compare/plan")
 def compare_plan():
-    return jsonify(**compare.plan(), unread=sorter.unread(), undo=last())
+    return jsonify(**compare.plan(), unread=sorter.unread(), undo=last("vergelijken"))
 
 
 @app.post("/api/compare/run")
@@ -295,7 +309,10 @@ def nophoto():
 
 @app.post("/api/undo")
 def undo():
-    return background("Ongedaan maken", organize.undo, changes_files=True)
+    what = body().get("what")
+    if what not in ("hernoemen", "sorteren", "vergelijken"):
+        abort(400)
+    return background("Ongedaan maken", organize.undo, what, changes_files=True)
 
 
 @app.get("/api/thumb/<int:file_id>")

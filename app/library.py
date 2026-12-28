@@ -315,6 +315,15 @@ def not_photo(r):
     return r["graphic"] or ""
 
 
+def tab_folder(tab):
+    """De map die bij dit tabblad gescand is, of None."""
+    return get_setting("tab:" + tab)
+
+
+def in_folder(path, folder):
+    return folder is not None and (folder == "" or path.startswith(folder + os.sep))
+
+
 def items():
     with lock:
         rows = db.execute("SELECT * FROM files ORDER BY path").fetchall()
@@ -343,25 +352,29 @@ def best_first(r):
             copy_name, len(r["path"]), r["path"])
 
 
-_cache = (None, None)
+_cache = {}
 
 
 _grouping = threading.Lock()
 
 
-def groups():
-    global _cache
+def groups(tab):
+    """Groepen binnen de map van dit tabblad."""
+    folder = tab_folder(tab)
+    if folder is None:
+        return []
     with _grouping:  # niet het databaseslot: miniaturen moeten door blijven laden
         stamp = db.total_changes
-        stale = _cache[0] != stamp and not (state["running"] and _cache[1])
-        if stale:
-            _cache = (stamp, _groups())
-        return _cache[1]
+        old = _cache.get(tab)
+        if not old or old[1] != folder or (old[0] != stamp and not state["running"]):
+            _cache[tab] = old = (stamp, folder, _groups(folder)[tab])
+        return old[2]
 
 
-def _groups():
+def _groups(folder):
     with lock:
         rows = db.execute("SELECT * FROM files WHERE status<2 OR approved=1").fetchall()
+    rows = [r for r in rows if in_folder(r["path"], folder)]
     by_sha = {}
     for r in rows:
         if r["sha"]:

@@ -184,7 +184,7 @@ def within(path, folder):
 
 def places():
     """De fotomap (laatst gescand) en de map voor mobiele foto's ernaast."""
-    photos = lib.get_setting("folder", "")
+    photos = lib.tab_folder("sort") or ""
     if os.path.basename(photos) == MOBILE:
         return photos, photos
     parent = os.path.dirname(photos)
@@ -210,7 +210,7 @@ def plan():
     disk = organize.Folders()
     order, graphics, undated, stale, broken = [], [], [], 0, 0
     current = {}  # dag -> naam die de map nu al heeft
-    for members in organize.shots():
+    for members in organize.shots() if lib.tab_folder("sort") is not None else []:
         members = [r for r in members if within(r["path"], photos) or within(r["path"], mobile)]
         usable = [r for r in members if r["status"] < 2 or r["approved"]]
         broken += len(members) - len(usable)
