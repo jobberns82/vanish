@@ -189,9 +189,23 @@ def is_data(path):
         return False
 
 
+def trash_dirs():
+    """Zelf gekozen prullenbakmappen, ook eerder gebruikte (volledige paden)."""
+    found = []
+    for d in json.loads(get_setting("trash_dirs", "[]")):
+        if available(d):
+            found.append(os.path.realpath(os.path.join(ROOT, d)))
+    return found
+
+
+def in_trash(path):
+    return TRASH in path.split(os.sep) or any(inside(path, d) for d in trash_dirs())
+
+
 def walk(folder):
+    skip = trash_dirs()
     for base, dirs, names in os.walk(folder):
-        if is_data(base):
+        if is_data(base) or any(inside(base, d) for d in skip):
             dirs[:] = []
             continue
         dirs[:] = sorted(d for d in dirs if not d.startswith((".", "@", "$")))
@@ -524,32 +538,118 @@ def _keep_thumb(origin, stored):
         shutil.copyfile(before, after)
 
 
-def _move_to_trash(path, meta):
-    base = mount_root(path)
+def _shift(src, dst):
+    """Verplaatsen, ook naar een andere schijf (dan kopieren, controleren en pas dan weg)."""
+    try:
+        os.rename(src, dst)
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+        import organize  # pas hier: organize gebruikt deze module zelf
+        organize._copy_across(src, dst)
+
+
+def _own_spot(origin, folder):
+    """Vrije plek in de gekozen prullenbakmap, met dezelfde mappen als waar het stond."""
+    try:
+        base = full(folder)
+    except ValueError:
+        raise OSError(0, "de prullenbakmap is niet bereikbaar")
+    target = os.path.join(base, origin)
+    make_dirs(os.path.dirname(target))
+    stem, ext = os.path.splitext(target)
+    n = 2
+    while os.path.exists(target):
+        target, n = f"{stem}_{n}{ext}", n + 1
+    return target
+
+
+def _hidden_spot(path, base):
     folder = os.path.join(base, TRASH, uuid.uuid4().hex)
     os.makedirs(folder)
     give_owner(os.path.join(base, TRASH), base)
     give_owner(folder, base)
-    target = os.path.join(folder, os.path.basename(path))
+    return os.path.join(folder, os.path.basename(path))
+
+
+def _move_to_trash(path, meta):
     size = os.path.getsize(path)
-    with lock, db:
+    chosen = get_setting("trash_dir")
+    if chosen:
+        target = _own_spot(rel(path), chosen)
+        _shift(path, target)
+    else:
+        target = _hidden_spot(path, mount_root(path))
         try:
             os.rename(path, target)
         except OSError as e:
             if e.errno != errno.EXDEV:
                 raise
             # aparte koppeling op dezelfde schijf: prullenbak naast het bestand
-            _rmdir(folder)
-            base = os.path.dirname(path)
-            folder = os.path.join(base, TRASH, uuid.uuid4().hex)
-            os.makedirs(folder)
-            give_owner(os.path.join(base, TRASH), base)
-            give_owner(folder, base)
-            target = os.path.join(folder, os.path.basename(path))
+            _rmdir(os.path.dirname(target))
+            target = _hidden_spot(path, os.path.dirname(path))
             os.rename(path, target)
-        _keep_thumb(rel(path), rel(target))
+    _keep_thumb(rel(path), rel(target))
+    with lock, db:
         return db.execute("INSERT INTO trash(origin,stored,size,deleted,meta) VALUES(?,?,?,?,?)",
                           (rel(path), rel(target), size, time.time(), meta)).lastrowid
+
+
+def _tidy(path):
+    """Ruimt de lege mappen op die een bestand in de prullenbak achterliet."""
+    stop, folder = set(trash_dirs()) | set(MOUNTS), os.path.dirname(path)
+    while folder not in stop and os.path.basename(folder) != TRASH and folder != os.path.dirname(folder):
+        try:
+            os.rmdir(folder)
+        except OSError:
+            return
+        folder = os.path.dirname(folder)
+
+
+def set_trash_dir(folder):
+    """Kiest de prullenbakmap; wat er al in de prullenbak staat verhuist mee."""
+    target = full(folder)
+    if target in MOUNTS or inside(target, os.path.realpath(DATA)):
+        raise ValueError("Kies of maak een eigen map voor de prullenbak")
+    known = json.loads(get_setting("trash_dirs", "[]"))
+    if folder not in known and os.path.isdir(target) and any(not n.startswith(".") for n in os.listdir(target)):
+        raise ValueError("Deze map is niet leeg. Kies een lege map of typ een nieuwe naam")
+    make_dirs(target)
+    if folder not in known:
+        set_setting("trash_dirs", json.dumps(known + [folder]))
+    set_setting("trash_dir", folder)
+
+
+def move_trash():
+    """Verhuist de inhoud van de prullenbak naar de gekozen map."""
+    chosen = get_setting("trash_dir")
+    with lock:
+        rows = db.execute("SELECT * FROM trash ORDER BY id").fetchall()
+    done, failed, old_roots = 0, [], set()
+    for t in track(rows):
+        if in_folder(t["stored"], chosen):
+            continue
+        try:
+            src = full(t["stored"])
+            if not os.path.exists(src):
+                continue
+            dst = _own_spot(t["origin"], chosen)
+            _shift(src, dst)
+            before, after = thumb_path(t["stored"]), thumb_path(rel(dst))
+            if os.path.exists(before):
+                os.makedirs(os.path.dirname(after), exist_ok=True)
+                os.replace(before, after)
+            with lock, db:
+                db.execute("UPDATE trash SET stored=? WHERE id=?", (rel(dst), t["id"]))
+            _tidy(src)
+            if TRASH in src.split(os.sep):
+                old_roots.add(src[:src.index(os.sep + TRASH + os.sep)] + os.sep + TRASH)
+            done += 1
+        except (OSError, ValueError) as e:
+            failed.append(f'{t["origin"]}: {getattr(e, "strerror", None) or e}')
+    for root in old_roots:
+        _rmdir(root)
+    return {"moved": done, "failed": failed}
 
 
 def trash(ids, with_pair):
@@ -595,8 +695,8 @@ def restore_one(i):
     if os.path.exists(dst):
         raise OSError(0, "er staat al een bestand op deze plek")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    os.rename(src, dst)
-    _rmdir(os.path.dirname(src))
+    _shift(src, dst)
+    _tidy(src)
     kept = thumb_path(t["stored"])
     if os.path.exists(kept):
         os.makedirs(os.path.dirname(thumb_path(t["origin"])), exist_ok=True)
@@ -635,11 +735,11 @@ def purge(ids):
             continue
         try:
             path = full(t["stored"])
-            if TRASH not in path.split(os.sep):
+            if not in_trash(path):
                 continue
             if os.path.exists(path):
                 os.remove(path)
-            _rmdir(os.path.dirname(path))
+            _tidy(path)
             if os.path.exists(thumb_path(t["stored"])):
                 os.remove(thumb_path(t["stored"]))
             thumb = thumb_path(t["origin"])

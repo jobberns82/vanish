@@ -318,8 +318,19 @@ function renderGroups(groups) {
   renderBar();
 }
 
+function chooseTrash() {
+  pick(data.trash_dir || '', 'Hier de prullenbak', async path => {
+    const name = $('#pnew').value.trim(), where = '/' + [path, name].filter(Boolean).join('/');
+    if (data.trash.length && !await ask(`${nl(data.trash.length)} bestanden in de prullenbak verhuizen mee naar ${where}.`, 'Verhuizen')) return;
+    await action('trash-folder', { folder: path, name });
+  }, true, 'Kies een lege map of typ een nieuwe naam.');
+}
+
 function renderTrash() {
   order = data.trash.map(t => t.id);
+  $('#content').append(el('p', { className: 'note' },
+    data.trash_dir ? `Map: /${data.trash_dir} ` : 'Map: verborgen (.vanish-trash op dezelfde schijf) ',
+    el('button', { onclick: chooseTrash }, 'Kies map')));
   if (!data.trash.length) { empty('De prullenbak is leeg'); return renderBar(); }
   $('#tools').append(el('span', {}, `${data.trash.length} bestanden · ${bytes(data.trash.reduce((s, t) => s + t.size, 0))}`),
     el('span', { className: 'grow' }),
@@ -715,11 +726,12 @@ async function browse(path) {
     ...folders.map(f => li(f, path ? path + '/' + f : f)));
 }
 let picked = null;
-async function pick(from, label, done, canName = false) {
+async function pick(from, label, done, canName = false, note = 'Verplaats je JPG en RAW samen, dan komt RAW in de submap RAW.') {
   picked = done;
   $('#pnew').hidden = !canName;
   $('#pnew').value = '';
   $('#pnote').hidden = !canName;
+  $('#pnote').textContent = note;
   $('#pstart').textContent = label;
   try {
     try { await browse(from); } catch { await browse(''); }

@@ -17,7 +17,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.14.1"
+VERSION = "1.15.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -148,7 +148,7 @@ TABS = ("bad", "doubt", "exact", "similar", "small", "blur", "graphic", "all", "
 def data():
     folders = {t: f for t in TABS if (f := lib.tab_folder(t)) is not None}
     return jsonify(items=lib.items(), groups={t: lib.known_groups(t) for t in ("exact", "similar")}, folders=folders,
-                   trash=lib.trash_list(), unread=sorter.unread(), moved=last("verplaatsen"))
+                   trash=lib.trash_list(), trash_dir=lib.get_setting("trash_dir"), unread=sorter.unread(), moved=last("verplaatsen"))
 
 
 @app.get("/api/groups")
@@ -230,9 +230,25 @@ def move():
             abort(400)
         target = os.path.join(folder, name) if name else folder
         lib.full(target)
+        if lib.in_trash(lib.full(target)):
+            return jsonify(error="Dat is de prullenbak; gebruik Naar prullenbak"), 400
     except (ValueError, OSError):
         return jsonify(error="Deze map kan niet worden gebruikt"), 400
     return background("Verplaatsen", organize.move, ids(), target, bool(body().get("pair")), changes_files=True)
+
+
+@app.post("/api/trash-folder")
+def trash_folder():
+    folder, name = str(body().get("folder", "")), str(body().get("name", "")).strip()
+    if "/" in name or "\\" in name or name.startswith((".", "@", "$")) or len(name.encode()) > 200:
+        return jsonify(error="Deze mapnaam kan niet: geen / en niet beginnen met een punt, @ of $"), 400
+    if lib.job["running"] or lib.state["running"]:
+        return jsonify(error="Wacht tot de scan of actie klaar is"), 409
+    try:
+        lib.set_trash_dir(os.path.join(folder, name) if name else folder)
+    except (ValueError, OSError) as e:
+        return jsonify(error=getattr(e, "strerror", None) or str(e)), 400
+    return background("Prullenbak verhuizen", lib.move_trash)
 
 
 @app.post("/api/restore")
