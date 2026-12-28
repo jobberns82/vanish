@@ -101,15 +101,38 @@ function list(name) {
 }
 const count = name => name === 'rename' || name === 'sort' || name === 'compare' ? '' : name === 'trash' ? data.trash.length
   : data.folders[name] === undefined ? ''
-  : data.groups[name] ? data.groups[name].length : list(name).length;
+  : name === 'exact' || name === 'similar' ? data.groups[name]?.length ?? '' : list(name).length;
+
+let plans = {};            // voorstellen blijven staan tot er iets verandert
+let freshGroups = {};      // voor welke tabbladen de groepen actueel zijn
 
 async function load() {
   data = await api('data');
+  plans = {};
+  freshGroups = {};
   byId = new Map(data.items.map(i => [i.id, i]));
+  for (const t of ['exact', 'similar']) if (data.groups[t]) data.groups[t] = present(data.groups[t]);
   const known = new Set((tab === 'trash' ? data.trash : data.items).map(i => i.id));
   selected = new Set([...selected].filter(id => known.has(id)));
   render();
 }
+
+// van een eerder berekende groep alleen wat er nog is
+const present = groups => groups.map(g => g.filter(id => byId.has(id))).filter(g => g.length > 1);
+
+async function refreshGroups(name) {
+  if (freshGroups[name] || data.folders[name] === undefined) return;
+  freshGroups[name] = 'bezig';
+  const mine = freshGroups;
+  const found = present((await api('groups?tab=' + name)).groups);
+  if (mine !== freshGroups) return;       // intussen opnieuw geladen
+  mine[name] = true;
+  const changed = JSON.stringify(found) !== JSON.stringify(data.groups[name]);
+  data.groups[name] = found;
+  if (changed && tab === name) render();
+}
+
+const working = text => $('#content').append(el('div', { className: 'card empty working' }, text));
 
 function tile(i, keep) {
   const pic = el('div', { className: 'pic' });
@@ -199,7 +222,12 @@ function render() {
     empty('Kies een map om te scannen.');
     return renderBar();
   }
-  if (data.groups[tab]) return renderGroups(data.groups[tab]);
+  if (tab === 'exact' || tab === 'similar') {
+    refreshGroups(tab);
+    if (data.groups[tab]) return renderGroups(data.groups[tab]);
+    renderBar();
+    return working('Bezig met zoeken…');
+  }
   if (tab === 'trash') return renderTrash();
   if (tab === 'rename') { renderBar(); return renderRename(); }
   if (tab === 'sort') { renderBar(); return renderSort(); }
@@ -317,11 +345,12 @@ let cmp = { a: null, b: null };
 
 async function renderCompare() {
   const mine = renderId;
-  const set = await api('compare');
+  if (!plans.compare && !running) working('Bezig met berekenen…');
+  const set = plans.set ??= await api('compare');
   if (mine !== renderId) return;
   cmp = { a: cmp.a ?? set.a, b: cmp.b ?? set.b };
   if (data.unread && !busy && !running) return action('read', {});
-  const p = await api('compare/plan', {});
+  const p = plans.compare ??= await api('compare/plan', {});
   if (mine !== renderId) return;
 
   const path = f => f === null || f === undefined ? 'Nog niet gekozen' : '/' + f;
@@ -329,7 +358,7 @@ async function renderCompare() {
     el('button', { onclick: () => pick(cmp[key] || '', 'Deze map kiezen', f => { cmp[key] = f; render(); }) }, 'Kies'));
   const changed = cmp.a !== p.a || cmp.b !== p.b;
   const start = el('button', { className: p.ready && !changed ? '' : 'primary', disabled: cmp.a === null || cmp.b === null || running, onclick: async () => {
-    try { await api('compare/scan', cmp); } catch (e) { return ask(e.message, 'Sluiten'); }
+    try { await api('compare/scan', cmp); plans = {}; } catch (e) { return ask(e.message, 'Sluiten'); }
     flipped.clear(); running = true; poll();
   } }, p.ready && !changed ? 'Opnieuw vergelijken' : 'Vergelijken');
   const content = $('#content');
@@ -419,12 +448,13 @@ const photoCount = n => `${nl(n)} ${n === 1 ? 'foto' : 'foto\'s'}`;
 async function renderSort() {
   const mine = renderId;
   if (data.unread && !busy && !running) return action('read', {});
-  const p = await api('sortplan', {});
+  if (!plans.sort) working('Bezig met berekenen…');
+  const p = plans.sort ??= await api('sortplan', {});
   if (mine !== renderId) return;
   const month = p.by === 'month';
   const total = p.groups.reduce((n, g) => n + g.length, 0);
   const sw = (text, on, click) => el('button', { className: on ? 'on' : '', onclick: async () => { await click(); drawnFor = ''; render(); } }, text);
-  const by = (text, value) => sw(text, !allMoves && p.by === value, async () => { allMoves = false; await api('sortplan', { by: value }); });
+  const by = (text, value) => sw(text, !allMoves && p.by === value, async () => { allMoves = false; await api('sortplan', { by: value }); plans.sort = null; });
   $('#tools').replaceChildren(el('div', { className: 'switch' }, by('Per maand', 'month'), by('Per dag', 'day'),
       sw('Alle verplaatsingen', allMoves, () => { allMoves = true; })),
     el('span', { className: 'grow' }),
@@ -464,7 +494,7 @@ async function renderSort() {
     const input = el('input', { type: 'text', value: d.name, placeholder: 'Naam, bijvoorbeeld Verjaardag', ariaLabel: 'Naam voor ' + day(d.day), maxLength: 60 });
     const where = el('small', {}, d.folder);
     input.onchange = () => {
-      saving = saving.then(() => api('event', { day: d.day, name: input.value })).then(() => refreshFolders(mine));
+      saving = saving.then(() => api('event', { day: d.day, name: input.value })).then(() => plans.sort = null).then(() => refreshFolders(mine));
     };
     const row = el('div', { className: 'day' },
       el('div', { className: 'when' }, el('b', {}, day(d.day)), count(d)),
@@ -531,7 +561,9 @@ async function follow(id) {
     await sleep(400);
   }
   if (shown) $('#jlabel').textContent = `${job.label}: overzicht bijwerken`;
+  const slow = setTimeout(() => { shown = true; showJob(job); $('#jlabel').textContent = `${job.label}: overzicht bijwerken`; }, 500);
   await load();
+  clearTimeout(slow);
   busy = false;
   renderBar();
   if (shown) {
@@ -562,7 +594,15 @@ async function toTrash(ids) {
   }
   if (busy) return;
   ids.forEach(id => selected.delete(id));
-  await action('trash', { ids, pair: withPair });
+  const pair = withPair;
+  // meteen uit beeld; na afloop komt de werkelijke stand van de server
+  const gone = new Set(pair ? ids.flatMap(id => [id, ...(byId.get(id)?.pair ?? [])]) : ids);
+  data.items = data.items.filter(i => !gone.has(i.id));
+  gone.forEach(id => byId.delete(id));
+  for (const t of ['exact', 'similar']) if (data.groups[t]) data.groups[t] = present(data.groups[t]);
+  busy = true;
+  render();
+  await action('trash', { ids, pair });
 }
 
 function renderBar() {

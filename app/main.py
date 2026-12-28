@@ -17,7 +17,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.14.0"
+VERSION = "1.14.1"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -63,7 +63,7 @@ def guard():
 def headers(resp):
     if (resp.mimetype == "application/json" and "gzip" in request.headers.get("Accept-Encoding", "")
             and (resp.content_length or 0) > 4096):
-        resp.set_data(gzip.compress(resp.get_data(), 5))
+        resp.set_data(gzip.compress(resp.get_data(), 1))
         resp.headers["Content-Encoding"] = "gzip"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
@@ -147,8 +147,16 @@ TABS = ("bad", "doubt", "exact", "similar", "small", "blur", "graphic", "all", "
 @app.get("/api/data")
 def data():
     folders = {t: f for t in TABS if (f := lib.tab_folder(t)) is not None}
-    return jsonify(items=lib.items(), groups={t: lib.groups(t) for t in ("exact", "similar")}, folders=folders,
+    return jsonify(items=lib.items(), groups={t: lib.known_groups(t) for t in ("exact", "similar")}, folders=folders,
                    trash=lib.trash_list(), unread=sorter.unread(), moved=last("verplaatsen"))
+
+
+@app.get("/api/groups")
+def groups():
+    tab = request.args.get("tab")
+    if tab not in ("exact", "similar"):
+        abort(400)
+    return jsonify(groups=lib.groups(tab))
 
 
 @app.get("/api/folders")

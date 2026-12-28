@@ -365,10 +365,19 @@ def groups(tab):
         return []
     with _grouping:  # niet het databaseslot: miniaturen moeten door blijven laden
         stamp = db.total_changes
-        old = _cache.get(tab)
-        if not old or old[1] != folder or (old[0] != stamp and not state["running"]):
-            _cache[tab] = old = (stamp, folder, _groups(folder)[tab])
-        return old[2]
+        old = _cache.get(folder)  # een keer rekenen voor Duplicaten en Gelijkend samen
+        if not old or (old[0] != stamp and not state["running"]):
+            _cache[folder] = old = (stamp, _groups(folder))
+        return old[1][tab]
+
+
+def known_groups(tab):
+    """Wat al eens is uitgerekend, zonder opnieuw te rekenen; anders None."""
+    folder = tab_folder(tab)
+    if folder is None:
+        return []
+    old = _cache.get(folder)
+    return old[1][tab] if old else None
 
 
 def _groups(folder):
