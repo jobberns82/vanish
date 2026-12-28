@@ -17,7 +17,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -148,7 +148,7 @@ TABS = ("bad", "doubt", "exact", "similar", "small", "blur", "graphic", "all", "
 def data():
     folders = {t: f for t in TABS if (f := lib.tab_folder(t)) is not None}
     return jsonify(items=lib.items(), groups={t: lib.groups(t) for t in ("exact", "similar")}, folders=folders,
-                   trash=lib.trash_list(), unread=sorter.unread())
+                   trash=lib.trash_list(), unread=sorter.unread(), moved=last("verplaatsen"))
 
 
 @app.get("/api/folders")
@@ -210,6 +210,21 @@ def background(label, fn, *args, changes_files=False):
 @app.post("/api/trash")
 def trash():
     return background("Naar prullenbak", lib.trash, ids(), bool(body().get("pair")))
+
+
+@app.post("/api/move")
+def move():
+    folder, name = str(body().get("folder", "")), str(body().get("name", "")).strip()
+    if "/" in name or "\\" in name or name.startswith((".", "@", "$")) or len(name.encode()) > 200:
+        return jsonify(error="Deze mapnaam kan niet: geen / en niet beginnen met een punt, @ of $"), 400
+    try:
+        if not os.path.isdir(lib.full(folder)):
+            abort(400)
+        target = os.path.join(folder, name) if name else folder
+        lib.full(target)
+    except (ValueError, OSError):
+        return jsonify(error="Deze map kan niet worden gebruikt"), 400
+    return background("Verplaatsen", organize.move, ids(), target, bool(body().get("pair")), changes_files=True)
 
 
 @app.post("/api/restore")
@@ -310,7 +325,7 @@ def nophoto():
 @app.post("/api/undo")
 def undo():
     what = body().get("what")
-    if what not in ("hernoemen", "sorteren", "vergelijken"):
+    if what not in ("hernoemen", "sorteren", "vergelijken", "verplaatsen"):
         abort(400)
     return background("Ongedaan maken", organize.undo, what, changes_files=True)
 

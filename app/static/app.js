@@ -71,6 +71,8 @@ const longEdge = i => Math.max(i.w, i.h);
 const limit = () => Number(store.get('edge', 800));
 const blurLimit = () => Number(store.get('blur', 60));
 const damageLimit = () => Number(store.get('damage', 0));
+const byDate = () => store.get('order', 'map') === 'date';
+const SORTABLE = ['bad', 'doubt', 'all', 'graphic'];
 let showLight = false;   // in Kapot: juist de lichter beschadigde tonen
 // Alleen grijze en uitgesmeerde vlakken zijn te meten; bij elke andere vorm van schade is het aandeel onbekend (null).
 function damage(i) {
@@ -121,7 +123,8 @@ function tile(i, keep) {
   const t = el('div', { className: 'tile' + (selected.has(i.id) ? ' sel' : ''), title: i.path + '\n' + i.reasons.join('\n') },
     el('span', { className: 'check' }, icon('check')), pic,
     el('div', { className: 'name' }, keep ? el('span', { className: 'keep' }, 'Houden · ') : '', base(i.path)),
-    el('div', { className: cls }, text));
+    el('div', { className: cls }, text),
+    byDate() && SORTABLE.includes(tab) ? el('div', { className: 'sub' }, i.dated ? date(i.taken) : 'geen opnamedatum') : '');
   t.dataset.id = i.id;
   t.onclick = e => toggle(i.id, e.shiftKey);
   t.ondblclick = () => view(i.id);
@@ -216,6 +219,13 @@ function render() {
         showLight ? 'Terug naar zwaarder' : `Toon ${lighter} lichter`));
     }
   }
+  tools.append(...undoButton(data.moved));
+  if (SORTABLE.includes(tab)) {
+    if (byDate()) items = [...items].sort((a, b) => b.dated - a.dated || a.taken - b.taken);
+    const sw = (text, value) => el('button', { className: byDate() === (value === 'date') ? 'on' : '',
+      onclick: () => { store.set('order', value); drawnFor = ''; render(); } }, text);
+    tools.append(el('div', { className: 'switch' }, sw('Op map', 'map'), sw('Op datum', 'date')));
+  }
   order = items.map(i => i.id);
   if (tab === 'small') {
     const n = el('input', { type: 'number', min: 1, step: 100, value: limit(), ariaLabel: 'Lange rand in pixels' });
@@ -254,6 +264,7 @@ const scanTab = name => pick(data.folders[name] || '', 'Deze map scannen', async
 });
 
 function renderGroups(groups) {
+  $('#tools').append(...undoButton(data.moved));
   if (groups.length) {
     const card = el('div', { className: 'card' });
     order = groups.flat();
@@ -561,6 +572,7 @@ function renderBar() {
     }
     bar.append(b('Naar prullenbak', () => toTrash(ids), 'primary'), ...turnButtons(t => turn(ids, t)),
       b('Hernoemen', () => { renameIds = ids; selected.clear(); tab = 'rename'; render(); }));
+    bar.append(b('Verplaatsen', () => moveTo(ids)));
     const rescue = items.filter(i => i.preview).map(i => i.id);
     if (rescue.length) bar.append(b(`JPEG redden (${rescue.length})`, () => { selected.clear(); action('extract', { ids: rescue }); }));
     if (items.some(i => i.status)) bar.append(b('Is goed', () => { selected.clear(); action('approve', { ids, value: true }); }));
@@ -569,6 +581,14 @@ function renderBar() {
     if (items.some(i => i.approved)) bar.append(b('Opnieuw beoordelen', () => { selected.clear(); action('approve', { ids, value: false }); }));
   }
   bar.append(el('button', { className: 'icon', title: 'Selectie wissen', onclick: () => { selected.clear(); mark(); } }, icon('close')));
+}
+
+function moveTo(ids) {
+  pick(store.get('target', ''), 'Hierheen verplaatsen', async path => {
+    store.set('target', path);
+    selected.clear();
+    await action('move', { ids, folder: path, name: $('#pnew').value, pair: withPair });
+  }, true);
 }
 
 async function markPhoto(ids, value) {
@@ -641,8 +661,11 @@ async function browse(path) {
     ...folders.map(f => li(f, path ? path + '/' + f : f)));
 }
 let picked = null;
-async function pick(from, label, done) {
+async function pick(from, label, done, canName = false) {
   picked = done;
+  $('#pnew').hidden = !canName;
+  $('#pnew').value = '';
+  $('#pnote').hidden = !canName;
   $('#pstart').textContent = label;
   try {
     try { await browse(from); } catch { await browse(''); }

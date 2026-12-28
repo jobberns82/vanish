@@ -296,6 +296,45 @@ def rename(ids=None):
     return {"renamed": done, "failed": failed}
 
 
+def move(ids, folder, pair=False):
+    """Verplaatst de gekozen foto's naar een map; RAW komt daar in de submap RAW."""
+    wanted, disk = set(ids), Folders()
+    batch, done, failed = uuid.uuid4().hex, 0, []
+    raw_folder = folder if os.path.basename(folder).upper() == "RAW" else os.path.join(folder, "RAW")
+    chosen = [m for m in shots() if any(r["id"] in wanted for r in m)]
+    for members in lib.track(chosen):
+        going = [r for r in members if pair or r["id"] in wanted]
+        going.sort(key=lambda r: r["kind"] != "raw")
+        raw_stays = any(r["kind"] == "raw" and r not in going for r in members)
+        files = {}  # bestand -> doelmap
+        for r in going:
+            to = raw_folder if r["kind"] == "raw" else folder
+            # een XMP met dezelfde naam blijft bij de RAW als die niet meegaat
+            for f in disk.with_sidecars([r], r["kind"] == "raw" or not raw_stays):
+                files.setdefault(f, to)
+        if all(os.path.dirname(f) == to for f, to in files.items()):
+            continue
+        stem = os.path.splitext(os.path.basename(going[0]["path"]))[0]
+
+        def target(f, new):
+            return os.path.join(files[f], os.path.basename(f) if new == stem else new_name(f, new))
+
+        new, n = stem, 2
+        while any(target(f, new) != f and os.path.exists(lib.full(target(f, new))) for f in files):
+            new, n = f"{stem}_{n}", n + 1
+        pairs = [(f, target(f, new)) for f in files if target(f, new) != f]
+        try:
+            _move_group(pairs)
+        except (OSError, ValueError) as e:
+            failed.append(f"{going[0]['path']}: {getattr(e, 'strerror', None) or e}")
+            continue
+        with lib.lock, lib.db:
+            lib.db.executemany("INSERT INTO renames(batch,old,new,done,what) VALUES(?,?,?,?,?)",
+                               [(batch, old, to, time.time(), "verplaatsen") for old, to in pairs])
+        done += len(pairs)
+    return {"moved": done, "failed": failed}
+
+
 def last_batch(what):
     with lib.lock:
         return lib.db.execute("""SELECT batch, COUNT(*) AS count FROM renames
