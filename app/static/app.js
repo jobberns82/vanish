@@ -321,17 +321,17 @@ async function renderCompare() {
   const card = el('div', { className: 'card' });
   content.append(card);
   order = list.flatMap(i => i.aid ? [i.id, i.aid] : [i.id]);
-  const shot = (tag, id, v, file, w, h, size, status) => el('div', { className: 'shot' },
+  const shot = (tag, id, v, file, w, h, size, status, taken) => el('div', { className: 'shot' },
     el('img', { loading: 'lazy', alt: '', src: `/api/thumb/${id}?v=${v}`, onclick: e => { e.preventDefault(); view(id); } }),
     el('div', {}, el('span', {}, el('b', {}, tag + ' '), file),
-      el('small', { className: status === 2 ? 'bad' : status ? 'warn' : '' }, `${w} × ${h} · ${bytes(size)}${status === 2 ? ' · kapot' : status ? ' · twijfel' : ''}`)));
+      el('small', { className: status === 2 ? 'bad' : status ? 'warn' : '' }, `${taken ? date(taken) : 'geen opnamedatum'} · ${w} × ${h} · ${bytes(size)}${status === 2 ? ' · kapot' : status ? ' · twijfel' : ''}`)));
   const WHAT = { remove: 'Weg uit B', replace: 'B vervangt A', add: 'Naar A' };
   fill(card, list, i => {
     const box = el('input', { type: 'checkbox', checked: chosen(i), ariaLabel: WHAT[i.action] });
     box.onchange = () => { box.checked === i.sure ? flipped.delete(i.id) : flipped.add(i.id); count(); };
-    return el('label', { className: 'match' }, box, shot('B', i.id, i.bv, i.b, i.bw, i.bh, i.bs, i.bstate),
+    return el('label', { className: 'match' }, box, shot('B', i.id, i.bv, i.b, i.bw, i.bh, i.bs, i.bstate, i.bt),
       el('span', { className: 'verb' }, WHAT[i.action]),
-      i.a ? shot(i.a.startsWith(p.a ? p.a + '/' : '') ? 'A' : 'B', i.aid, i.av, i.a, i.aw, i.ah, i.as, i.astate)
+      i.a ? shot(i.a.startsWith(p.a ? p.a + '/' : '') ? 'A' : 'B', i.aid, i.av, i.a, i.aw, i.ah, i.as, i.astate, i.at)
         : el('div', { className: 'shot' }, el('div', {}, el('span', {}, el('b', {}, 'A '), i.target), el('small', {}, 'ontbreekt nu'))));
   }, 100);
 }

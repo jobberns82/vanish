@@ -1,6 +1,7 @@
 """Twee mappen vergelijken: A is de hoofdopslag, B wordt opgeruimd en vult A aan."""
 import bisect
 import os
+import re
 import time
 import uuid
 from datetime import datetime
@@ -14,6 +15,9 @@ import organize
 import sorter
 
 GAP = 3 * 86400  # zoveel mag er tussen twee foto's van dezelfde map zitten
+SPAN = 14 * 86400  # een map zonder datum in de naam met meer dan dit is een verzamelmap
+MONTHS = ("januari", "februari", "maart", "april", "mei", "juni", "juli",
+          "augustus", "september", "oktober", "november", "december")
 NEAR = 12        # verschillende bits van de 128 bij hetzelfde beeld
 
 
@@ -64,16 +68,53 @@ def same_shape(a, b):
     return abs(a["width"] / a["height"] - b["width"] / b["height"]) < 0.02 * a["width"] / a["height"]
 
 
-def same_colours(a, b):
-    """Een zwart-witversie of andere bewerking is niet zomaar dezelfde foto."""
+def look(a, b):
+    """Vergelijkt de beelden zelf: (zelfde beeld, deel van het beeld dat gelijk is)."""
     try:
         small = []
         for r in (a, b):
             with Image.open(lib.thumb_path(r["path"])) as im:
-                small.append(np.asarray(im.convert("RGB").resize((8, 8), Image.BOX), dtype=np.int16))
-        return float(np.abs(small[0] - small[1]).mean()) < 10
+                small.append(np.asarray(im.convert("RGB").resize((96, 96), Image.BOX), dtype=np.int16))
     except OSError:
-        return False
+        return False, 0.0
+    diff = np.abs(small[0] - small[1])
+    blocks = diff.reshape(8, 12, 8, 12, 3).mean(axis=(1, 3, 4))
+    return bool(diff.mean() < 5 and blocks.max() < 18), float((blocks < 6).mean())
+
+
+def same_camera(a, b):
+    return not (a["camera"] and b["camera"]) or a["camera"] == b["camera"]
+
+
+def named_date(folder):
+    """(jaar, maand, dag) volgens de mapnaam; wat er niet in staat is None."""
+    year = month = day = None
+    for part in folder.lower().split(os.sep):
+        full = re.search(r"(?<!\d)((?:19|20)\d\d)(?:[-_. ]?(0[1-9]|1[0-2])(?:[-_. ]?([0-2]\d|3[01]))?)?(?!\d)", part)
+        reverse = re.search(r"(?<!\d)([0-3]?\d)[-_. ](0?[1-9]|1[0-2])[-_. ]((?:19|20)\d\d)(?!\d)", part)
+        if reverse:
+            year, month, day = int(reverse[3]), int(reverse[2]), int(reverse[1])
+        elif full:
+            year, month, day = int(full[1]), full[2] and int(full[2]), full[3] and int(full[3])
+        elif year and re.fullmatch(r"(0[1-9]|1[0-2])", part):
+            month, day = int(part), None
+        named = next((n for n, name in enumerate(MONTHS, 1) if re.search(rf"\b{name}\b", part)), None)
+        if named:
+            month = named
+    return year, month, day
+
+
+def contradicts(folder, moment):
+    """Zegt de mapnaam iets anders dan de opnamedatum?"""
+    year, month, day = named_date(folder)
+    taken = datetime.fromtimestamp(moment)
+    if day and year and month:
+        try:
+            apart = (taken.date() - datetime(year, month, day).date()).days
+        except ValueError:
+            return False
+        return not -1 <= apart <= 14  # een vakantiemap draagt de eerste dag
+    return bool((year and year != taken.year) or (month and month != taken.month))
 
 
 def distance(a, b):
@@ -105,62 +146,88 @@ class Main:
             moment = sorter.moment_of(r)
             if moment and state(r) < 2 and not r["graphic"]:
                 self.line[phone(r)].append((moment, lib.home_folder(r["path"]), r))
+        self.span = {}
         for line in self.line.values():
             line.sort(key=lambda x: x[0])
+            for moment, folder, _ in line:
+                low, high = self.span.get(folder, (moment, moment))
+                self.span[folder] = (min(low, moment), max(high, moment))
 
     def match(self, b):
-        """(foto in A, zeker) of (None, False)."""
+        """(foto in A, zeker, lijkt op iets). Zonder bewijs geen koppeling."""
         a = self.sha.get(b["sha"])
         if a:
-            return a, True
+            return a, True, False
+        alike = False
         if b["taken"]:
             # kapotte foto in A: het beeld is niet te vergelijken, naam en moment wel
             a = self.name.get((int(b["taken"]), stem(b), b["kind"]))
-            if a and state(a) == 2:
-                return a, True
+            if a and state(a) == 2 and same_camera(a, b):
+                return a, True, False
             found = []
             for second in (int(b["taken"]) - 1, int(b["taken"]), int(b["taken"]) + 1):
                 for a in self.moment.get(second, []):
-                    if a["kind"] != b["kind"] or abs(a["taken"] - b["taken"]) >= 1:
+                    if a["kind"] != b["kind"] or abs(a["taken"] - b["taken"]) >= 1 or not same_camera(a, b):
                         continue
                     if a["subsec"] and b["subsec"] and a["subsec"] != b["subsec"]:
                         continue  # reeksopname: ander beeld in dezelfde seconde
+                    if not same_shape(a, b):
+                        continue
                     d = distance(a, b)
-                    if d <= NEAR and same_shape(a, b):
+                    same, part = look(a, b)
+                    if same and d <= NEAR:
                         # zonder fracties van seconden is een gelijk formaat met een andere
                         # naam mogelijk het volgende beeld uit een reeks
                         sure = bool((a["subsec"] and b["subsec"]) or stem(a) == stem(b)
-                                    or pixels(a) != pixels(b)) and same_colours(a, b)
+                                    or pixels(a) != pixels(b))
                         found.append((not sure, d, -pixels(a), a["id"], a))
+                    elif (state(a) or state(b)) and part >= 0.5 and stem(a) == stem(b):
+                        found.append((True, d, -pixels(a), a["id"], a))  # deels grijs
+                    elif d <= NEAR:
+                        alike = True
             if found:
                 best = min(found, key=lambda f: f[:4])
-                return best[4], not best[0]
+                return best[4], not best[0], False
         if b["kind"] in self.undated and b["hash"]:
             found, bits = self.undated[b["kind"]]
             dist = np.bitwise_count(bits ^ np.frombuffer(bytes.fromhex(b["hash"]), np.uint64)).sum(axis=1)
             for i in np.argsort(dist, kind="stable"):
-                if dist[i] > 6:
+                if dist[i] > NEAR:
                     break
                 a = found[i]
                 # beide met een datum zijn hierboven al beoordeeld
-                if not (a["taken"] and b["taken"]) and same_shape(a, b):
-                    return a, False
-        return None, False
+                if not (a["taken"] and b["taken"]) and same_camera(a, b) and same_shape(a, b) and look(a, b)[0]:
+                    return a, False, False
+        return None, False, alike
 
     def gap(self, b):
-        """De map in A waar deze ontbrekende foto tussen hoort, of None."""
+        """(map in A, zeker) voor een ontbrekende foto, of (None, False)."""
         moment, line = sorter.moment_of(b), self.line[phone(b)]
         if not moment or not line:
-            return None
-        i = bisect.bisect_left(line, moment, key=lambda x: x[0])
-        around = [line[j] for j in (i - 1, i) if 0 <= j < len(line)]
-        day = datetime.fromtimestamp(moment).date()
-        same = [x for x in around if datetime.fromtimestamp(x[0]).date() == day]
+            return None, False
+        date = datetime.fromtimestamp(moment).date()
+        start = datetime.combine(date, datetime.min.time()).timestamp()
+        i = bisect.bisect_left(line, start, key=lambda x: x[0])
+        same = {}
+        while i < len(line) and datetime.fromtimestamp(line[i][0]).date() <= date:
+            same.setdefault(line[i][1], []).append(line[i][2])
+            i += 1
         if same:
-            return min(same, key=lambda x: abs(x[0] - moment))[1]
-        if len(around) == 2 and around[0][1] == around[1][1] and around[1][0] - around[0][0] <= GAP:
-            return around[0][1]
-        return None
+            fits = [f for f in same if not contradicts(f, moment)]
+            if not fits:
+                return None, False
+            folder = max(fits, key=lambda f: (sum(same_camera(x, b) for x in same[f]), len(same[f]), f))
+            sure = len(same) == 1 and any(same_camera(x, b) for x in same[folder])
+        else:
+            i = bisect.bisect_left(line, moment, key=lambda x: x[0])
+            if not 0 < i < len(line):
+                return None, False
+            before, after = line[i - 1], line[i]
+            if before[1] != after[1] or after[0] - before[0] > GAP or contradicts(before[1], moment):
+                return None, False
+            folder, sure = before[1], False  # van deze dag staat er niets in A
+        low, high = self.span[folder]
+        return folder, sure and bool(b["taken"]) and (named_date(folder)[0] is not None or high - low <= SPAN)
 
 
 def plan():
@@ -183,13 +250,13 @@ def plan():
     def item(action, b, a=None, sure=True, target=""):
         out["items"].append({"action": action, "sure": sure, "id": b["id"], "b": b["path"],
                              "bv": f'{int(b["mtime"])}-{b["rev"]}', "bw": b["width"], "bh": b["height"],
-                             "bs": b["size"], "bstate": state(b), "a": a and a["path"],
+                             "bs": b["size"], "bstate": state(b), "bt": sorter.moment_of(b), "at": a and a["taken"], "a": a and a["path"],
                              "aid": a and a["id"], "av": a and f'{int(a["mtime"])}-{a["rev"]}',
                              "aw": a and a["width"], "ah": a and a["height"], "as": a and a["size"],
                              "astate": a and state(a), "target": target})
 
     for b in other:
-        a, sure = main.match(b)
+        a, sure, alike = main.match(b)
         if a is not None:
             exact = a["sha"] == b["sha"]
             if state(b) == 2 and not exact:
@@ -210,14 +277,15 @@ def plan():
         if b["sha"] in added:
             item("remove", b, added[b["sha"]])  # dubbel binnen B
             continue
-        folder = main.gap(b)
+        # lijkt op een foto van hetzelfde moment in A, maar niet aantoonbaar gelijk: laten staan
+        folder, sure = (None, False) if alike else main.gap(b)
         if folder is None:
             out["only"] += 1
             continue
         if b["kind"] == "raw" and folder not in raw_beside:
             folder = os.path.join(folder, "RAW")
         added[b["sha"]] = b
-        item("add", b, None, True, os.path.join(folder, os.path.basename(b["path"])))
+        item("add", b, None, sure, os.path.join(folder, os.path.basename(b["path"])))
     out["items"].sort(key=lambda i: i["b"])
     return out
 
