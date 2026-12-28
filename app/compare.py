@@ -124,7 +124,7 @@ def distance(a, b):
 
 
 class Main:
-    """De inhoud van map A, klaar om in te zoeken."""
+    """Een verzameling foto's (map A, of de rest van B), klaar om in te zoeken."""
 
     def __init__(self, rows):
         self.sha, self.moment, self.name, self.undated = {}, {}, {}, {}
@@ -153,21 +153,25 @@ class Main:
                 low, high = self.span.get(folder, (moment, moment))
                 self.span[folder] = (min(low, moment), max(high, moment))
 
-    def match(self, b):
-        """(foto in A, zeker, lijkt op iets). Zonder bewijs geen koppeling."""
+    def match(self, b, only=None):
+        """(dezelfde foto, zeker, lijkt op iets). Zonder bewijs geen koppeling.
+
+        Met `only` tellen alleen die id's mee.
+        """
+        ok = lambda r: only is None or r["id"] in only
         a = self.sha.get(b["sha"])
-        if a:
+        if a and ok(a):
             return a, True, False
         alike = False
         if b["taken"]:
             # kapotte foto in A: het beeld is niet te vergelijken, naam en moment wel
             a = self.name.get((int(b["taken"]), stem(b), b["kind"]))
-            if a and state(a) == 2 and same_camera(a, b):
+            if a and ok(a) and state(a) == 2 and same_camera(a, b):
                 return a, True, False
             found = []
             for second in (int(b["taken"]) - 1, int(b["taken"]), int(b["taken"]) + 1):
                 for a in self.moment.get(second, []):
-                    if a["kind"] != b["kind"] or abs(a["taken"] - b["taken"]) >= 1 or not same_camera(a, b):
+                    if not ok(a) or a["kind"] != b["kind"] or abs(a["taken"] - b["taken"]) >= 1 or not same_camera(a, b):
                         continue
                     if a["subsec"] and b["subsec"] and a["subsec"] != b["subsec"]:
                         continue  # reeksopname: ander beeld in dezelfde seconde
@@ -196,7 +200,7 @@ class Main:
                     break
                 a = found[i]
                 # beide met een datum zijn hierboven al beoordeeld
-                if not (a["taken"] and b["taken"]) and same_camera(a, b) and same_shape(a, b) and look(a, b)[0]:
+                if ok(a) and not (a["taken"] and b["taken"]) and same_camera(a, b) and same_shape(a, b) and look(a, b)[0]:
                     return a, False, False
         return None, False, alike
 
@@ -245,7 +249,7 @@ def plan():
     other.sort(key=lambda r: (state(r), -pixels(r), -r["size"], r["path"]))
     raw_beside = {lib.home_folder(x[2]["path"]) for line in main.line.values() for x in line
                   if x[2]["kind"] == "raw" and os.path.basename(os.path.dirname(x[2]["path"])) != "RAW"}
-    replaced, added = set(), {}
+    replaced, rest, kept = set(), [], set()
 
     def item(action, b, a=None, sure=True, target=""):
         out["items"].append({"action": action, "sure": sure, "id": b["id"], "b": b["path"],
@@ -274,9 +278,16 @@ def plan():
         if state(b) == 2 or b["graphic"]:
             out["skipped"] += 1
             continue
-        if b["sha"] in added:
-            item("remove", b, added[b["sha"]])  # dubbel binnen B
+        rest.append((b, alike))
+
+    # wat niet in A staat: eerst dubbele binnen B eruit (de beste staat vooraan)
+    own = Main([b for b, _ in rest])
+    for b, alike in rest:
+        twin, sure, _ = own.match(b, kept)
+        if twin is not None:
+            item("remove", b, twin, sure)
             continue
+        kept.add(b["id"])
         # lijkt op een foto van hetzelfde moment in A, maar niet aantoonbaar gelijk: laten staan
         folder, sure = (None, False) if alike else main.gap(b)
         if folder is None:
@@ -284,7 +295,6 @@ def plan():
             continue
         if b["kind"] == "raw" and folder not in raw_beside:
             folder = os.path.join(folder, "RAW")
-        added[b["sha"]] = b
         item("add", b, None, sure, os.path.join(folder, os.path.basename(b["path"])))
     out["items"].sort(key=lambda i: i["b"])
     return out
@@ -356,7 +366,7 @@ def run(ids):
                 if i["aid"] != b["id"]:
                     a = unchanged(i["aid"])  # zonder het exemplaar dat blijft gaat niets weg
                     if not os.path.exists(lib.full(a["path"])):
-                        raise OSError(0, "het exemplaar in A ontbreekt")
+                        raise OSError(0, "het exemplaar dat blijft ontbreekt")
                 discard(b, True)
             elif i["action"] == "add":
                 bring(b, i["target"])
