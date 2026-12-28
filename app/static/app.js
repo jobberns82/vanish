@@ -421,9 +421,12 @@ async function renderSort() {
   if (data.unread && !busy && !running) return action('read', {});
   const p = await api('sortplan', {});
   if (mine !== renderId) return;
+  const month = p.by === 'month';
   const total = p.groups.reduce((n, g) => n + g.length, 0);
-  const sw = (text, value) => el('button', { className: allMoves === value ? 'on' : '', onclick: () => { allMoves = value; drawnFor = ''; render(); } }, text);
-  $('#tools').replaceChildren(el('div', { className: 'switch' }, sw('Per dag', false), sw('Alle verplaatsingen', true)),
+  const sw = (text, on, click) => el('button', { className: on ? 'on' : '', onclick: async () => { await click(); drawnFor = ''; render(); } }, text);
+  const by = (text, value) => sw(text, !allMoves && p.by === value, async () => { allMoves = false; await api('sortplan', { by: value }); });
+  $('#tools').replaceChildren(el('div', { className: 'switch' }, by('Per maand', 'month'), by('Per dag', 'day'),
+      sw('Alle verplaatsingen', allMoves, () => { allMoves = true; })),
     el('span', { className: 'grow' }),
     el('span', {}, `${nl(total)} te verplaatsen`),
     ...undoButton(p.undo),
@@ -432,7 +435,7 @@ async function renderSort() {
       await saving;
       const now = await api('sortplan', {});
       const n = now.groups.reduce((s, g) => s + g.length, 0);
-      if (await ask(`${nl(n)} bestanden verplaatsen naar datummappen?`, 'Sorteren')) await action('sort', {});
+      if (await ask(`${nl(n)} bestanden verplaatsen naar ${now.by === 'month' ? 'maandmappen' : 'datummappen'}?`, 'Sorteren')) await action('sort', {});
     } }, 'Sorteren'));
 
   const path = f => '/' + f;
@@ -440,7 +443,7 @@ async function renderSort() {
     p.photos && p.mobile === p.photos + '/Mobiel' && 'Je hebt een hele toegevoegde map gescand, daarom komt Mobiel erin te staan. Scan een map daarbinnen om Mobiel ernaast te krijgen.',
     p.stale && `${p.stale} bestanden eerst opnieuw scannen.`,
     p.undated.length && `${p.undated.length} zonder opnamedatum blijven staan.`,
-    p.broken && `${p.broken} kapotte bestanden blijven staan.`].filter(Boolean);
+    p.broken && `${p.broken} ${month ? 'niet te openen' : 'kapotte'} bestanden blijven staan.`].filter(Boolean);
   const content = $('#content');
   content.replaceChildren(...notes.map(n => el('p', { className: 'note' }, n)));
   if (!p.days.length && !p.graphics.count) return empty('Niets te sorteren');
@@ -450,19 +453,22 @@ async function renderSort() {
     el('b', {}, 'Screenshots en logo\'s'), el('span', { className: 'grow' }), el('span', {}, `${nl(p.graphics.count)} bestanden`),
     el('button', { onclick: async () => { await api('view-folder', { tab: 'graphic', source: 'sort' }); tab = 'graphic'; await load(); } }, 'Bekijken')));
   if (!p.days.length) return;
-  content.append(el('p', { className: 'note' }, 'Geef een dag een naam. Dagen vlak na elkaar met dezelfde naam komen samen in één map.'));
+  if (!month) content.append(el('p', { className: 'note' }, 'Geef een dag een naam. Dagen vlak na elkaar met dezelfde naam komen samen in één map.'));
   const card = el('div', { className: 'card' });
   content.append(card);
+  const peek = d => el('div', { className: 'peek' }, ...d.thumbs.map(([id, v]) => el('img', { loading: 'lazy', alt: '', src: `/api/thumb/${id}?v=${v}`, onclick: () => view(id) })));
+  const count = d => el('span', {}, [d.photos && photoCount(d.photos), d.mobile && `${nl(d.mobile)} mobiel`].filter(Boolean).join(' · '));
   fill(card, p.days, d => {
+    if (month) return el('div', { className: 'day' },
+      el('div', { className: 'when' }, el('b', {}, d.folder), count(d)), peek(d));
     const input = el('input', { type: 'text', value: d.name, placeholder: 'Naam, bijvoorbeeld Verjaardag', ariaLabel: 'Naam voor ' + day(d.day), maxLength: 60 });
     const where = el('small', {}, d.folder);
     input.onchange = () => {
       saving = saving.then(() => api('event', { day: d.day, name: input.value })).then(() => refreshFolders(mine));
     };
     const row = el('div', { className: 'day' },
-      el('div', { className: 'when' }, el('b', {}, day(d.day)),
-        el('span', {}, [d.photos && photoCount(d.photos), d.mobile && `${nl(d.mobile)} mobiel`].filter(Boolean).join(' · '))),
-      el('div', { className: 'peek' }, ...d.thumbs.map(([id, v]) => el('img', { loading: 'lazy', alt: '', src: `/api/thumb/${id}?v=${v}`, onclick: () => view(id) }))),
+      el('div', { className: 'when' }, el('b', {}, day(d.day)), count(d)),
+      peek(d),
       el('div', { className: 'what' }, input, where));
     row.dataset.day = d.day;
     return row;

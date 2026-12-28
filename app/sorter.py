@@ -14,6 +14,8 @@ import organize
 
 MOBILE = "Mobiel"
 GRAPHICS = "Screenshots en logo's"
+MONTHS = ("januari", "februari", "maart", "april", "mei", "juni", "juli",
+          "augustus", "september", "oktober", "november", "december")
 WHATSAPP = re.compile(r"^(?:IMG-(\d{8})-WA\d+|WhatsApp (?:Image|Afbeelding) (\d{4}-\d{2}-\d{2}))", re.I)
 PHONES = ("apple", "google", "huawei", "xiaomi", "oneplus", "motorola", "lg", "lge", "oppo", "vivo",
           "realme", "nothing", "fairphone", "hmd", "nokia", "htc", "blackberry", "sony ericsson",
@@ -205,14 +207,20 @@ def moment_of(r):
     return None
 
 
+def per_month():
+    return lib.get_setting("sort_by") != "day"
+
+
 def plan():
     photos, mobile = places()
+    month = per_month()
     disk = organize.Folders()
     order, graphics, undated, stale, broken = [], [], [], 0, 0
     current = {}  # dag -> naam die de map nu al heeft
     for members in organize.shots() if lib.tab_folder("sort") is not None else []:
         members = [r for r in members if within(r["path"], photos) or within(r["path"], mobile)]
-        usable = [r for r in members if r["status"] < 2 or r["approved"]]
+        # per maand gaat alles mee wat te openen is, ook beschadigd
+        usable = [r for r in members if r["status"] < 2 or r["approved"] or (month and r["width"])]
         broken += len(members) - len(usable)
         fresh = [r for r in usable if r["version"] == analyze.VERSION and r["camera"] is not None]
         stale += len(usable) - len(fresh)
@@ -264,7 +272,12 @@ def plan():
 
     for day, _, members, phone, together in sorted(order, key=lambda o: (o[1], o[2][0]["path"])):
         folder, name = names[day]
-        target = os.path.join(mobile if phone else photos, folder[:4], folder[5:7], folder)
+        base = mobile if phone else photos
+        if month:
+            key, name, shown = day[:7], "", f"{day[:4]}/{MONTHS[int(day[5:7]) - 1]}"
+        else:
+            key, shown = day, f"{folder[:4]}/{folder[5:7]}/{folder}"
+        target = os.path.join(base, *shown.split("/"))
         files = disk.with_sidecars(members, together)
         raws = {r["path"] for r in members if r["kind"] == "raw"}
         stems = {os.path.splitext(p)[0].lower() for p in raws}
@@ -275,7 +288,7 @@ def plan():
                                    (os.path.splitext(f)[0] in raws or os.path.splitext(low)[0] in stems))
             return os.path.join(target, "RAW") if is_raw else target
 
-        entry = days.setdefault(day, {"day": day, "name": name, "folder": f"{folder[:4]}/{folder[5:7]}/{folder}", "photos": 0,
+        entry = days.setdefault(key, {"day": key, "name": name, "folder": shown, "photos": 0,
                                       "mobile": 0, "moving": 0, "thumbs": []})
         entry["mobile" if phone else "photos"] += len(members)
         if len(entry["thumbs"]) < 4:
@@ -290,7 +303,7 @@ def plan():
     return {"days": sorted(days.values(), key=lambda d: d["day"], reverse=True), "groups": groups,
             "graphics": {"count": len(graphics), "moving": moving}, "undated": undated,
             "stale": stale, "broken": broken, "unchanged": unchanged,
-            "photos": photos, "mobile": mobile}
+            "photos": photos, "mobile": mobile, "by": "month" if month else "day"}
 
 
 def sort():

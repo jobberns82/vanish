@@ -17,7 +17,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -270,6 +270,8 @@ def rename():
 
 @app.post("/api/sortplan")
 def sortplan():
+    if body().get("by") in ("month", "day"):
+        lib.set_setting("sort_by", body()["by"])
     return jsonify(**sorter.plan(), unread=sorter.unread(), undo=last("sorteren"))
 
 

@@ -16,8 +16,7 @@ import sorter
 
 GAP = 3 * 86400  # zoveel mag er tussen twee foto's van dezelfde map zitten
 SPAN = 14 * 86400  # een map zonder datum in de naam met meer dan dit is een verzamelmap
-MONTHS = ("januari", "februari", "maart", "april", "mei", "juni", "juli",
-          "augustus", "september", "oktober", "november", "december")
+MONTHS = sorter.MONTHS
 NEAR = 12        # verschillende bits van de 128 bij hetzelfde beeld
 
 
