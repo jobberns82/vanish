@@ -73,6 +73,8 @@ const blurLimit = () => Number(store.get('blur', 60));
 const damageLimit = () => Number(store.get('damage', 0));
 const byDate = () => store.get('order', 'map') === 'date';
 const SORTABLE = ['bad', 'doubt', 'all', 'graphic'];
+const BY_KIND = ['bad', 'doubt', 'all'];
+let kindOnly = '';         // '', 'jpeg' of 'raw'
 let showLight = false;   // in Kapot: juist de lichter beschadigde tonen
 // Alleen grijze en uitgesmeerde vlakken zijn te meten; bij elke andere vorm van schade is het aandeel onbekend (null).
 function damage(i) {
@@ -208,6 +210,13 @@ function render() {
   }
 
   let items = list(tab), lighter = 0;
+  if (BY_KIND.includes(tab) && (kindOnly || items.some(i => i.kind === 'raw'))) {
+    if (kindOnly) items = items.filter(i => i.kind === kindOnly);
+    // bij wisselen vervalt de selectie, zodat er niets ongezien meegaat
+    const sw = (text, value) => el('button', { className: kindOnly === value ? 'on' : '',
+      onclick: () => { kindOnly = value; selected.clear(); lastClick = null; drawnFor = ''; render(); } }, text);
+    tools.append(el('div', { className: 'switch' }, sw('Alles', ''), sw('JPG', 'jpeg'), sw('RAW', 'raw')));
+  }
   if (tab === 'bad') {
     const found = items.filter(light);
     lighter = found.length;

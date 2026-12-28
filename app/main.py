@@ -17,7 +17,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)

@@ -297,11 +297,13 @@ def rename(ids=None):
 
 
 def move(ids, folder, pair=False):
-    """Verplaatst de gekozen foto's naar een map; RAW komt daar in de submap RAW."""
+    """Verplaatst de gekozen foto's naar een map; gaat er ook JPG mee, dan komt RAW in de submap RAW."""
     wanted, disk = set(ids), Folders()
     batch, done, failed = uuid.uuid4().hex, 0, []
     raw_folder = folder if os.path.basename(folder).upper() == "RAW" else os.path.join(folder, "RAW")
     chosen = [m for m in shots() if any(r["id"] in wanted for r in m)]
+    if all(r["kind"] == "raw" for m in chosen for r in m if pair or r["id"] in wanted):
+        raw_folder = folder  # alleen RAW: valt er niets te scheiden
     for members in lib.track(chosen):
         going = [r for r in members if pair or r["id"] in wanted]
         going.sort(key=lambda r: r["kind"] != "raw")
@@ -352,7 +354,11 @@ def undo(what):
                 lib.restore_one(r["trash"])
             else:
                 _move(r["new"], r["old"])
-                prune(os.path.dirname(r["new"]) or ".", ".")
+                left = os.path.dirname(r["new"]) or "."
+                if what != "verplaatsen":
+                    prune(left, ".")
+                elif os.path.basename(left) == "RAW":  # een zelf gekozen map blijft altijd staan
+                    prune(left, os.path.dirname(left) or ".")
             done += 1
             with lib.lock, lib.db:
                 lib.db.execute("DELETE FROM renames WHERE id=?", (r["id"],))
