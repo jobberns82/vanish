@@ -58,6 +58,8 @@ async function api(path, body) {
 
 let data = { items: [], groups: { exact: [], similar: [] }, folders: {}, trash: [] };
 let byId = new Map();
+let trashById = new Map();
+const find = id => (tab === 'trash' ? trashById : byId).get(id);
 let tab = 'bad';
 let selected = new Set();
 let order = [];          // volgorde op het scherm, voor de viewer en shift-klik
@@ -111,6 +113,7 @@ async function load() {
   plans = {};
   freshGroups = {};
   byId = new Map(data.items.map(i => [i.id, i]));
+  trashById = new Map(data.trash.map(i => [i.id, i]));
   for (const t of ['exact', 'similar']) if (data.groups[t]) data.groups[t] = present(data.groups[t]);
   const known = new Set((tab === 'trash' ? data.trash : data.items).map(i => i.id));
   selected = new Set([...selected].filter(id => known.has(id)));
@@ -136,11 +139,11 @@ const working = text => $('#content').append(el('div', { className: 'card empty 
 
 function tile(i, keep) {
   const pic = el('div', { className: 'pic' });
-  const img = i.thumb ? el('img', { loading: 'lazy', alt: '', src: `/api/thumb/${i.id}?v=${i.v}` }) : el('span', {}, 'Geen beeld');
+  const img = i.thumb ? el('img', { loading: 'lazy', alt: '', src: tab === 'trash' ? `/api/trash-thumb/${i.id}` : `/api/thumb/${i.id}?v=${i.v}` }) : el('span', {}, 'Geen beeld');
   const zoom = el('button', { className: 'icon zoom', title: 'Bekijken', onclick: e => { e.stopPropagation(); view(i.id); } }, icon('zoom'));
   pic.append(img, zoom, i.kind === 'raw' ? el('span', { className: 'tag' }, i.pair.length ? 'RAW+JPEG' : 'RAW') : '');
   let text = `${i.w ? i.w + ' × ' + i.h + ' · ' : ''}${bytes(i.size)}`, cls = 'sub';
-  if (i.status && (tab === 'bad' || tab === 'doubt' || tab === 'all')) {
+  if (i.status && (tab === 'bad' || tab === 'doubt' || tab === 'all' || tab === 'trash')) {
     text = (i.preview ? 'JPEG te redden · ' : '') + i.reasons.join(', ');
     cls += i.status === 2 ? ' bad' : ' warn';
   }
@@ -149,7 +152,8 @@ function tile(i, keep) {
     el('span', { className: 'check' }, icon('check')), pic,
     el('div', { className: 'name' }, keep ? el('span', { className: 'keep' }, 'Houden · ') : '', base(i.path)),
     el('div', { className: cls }, text),
-    byDate() && SORTABLE.includes(tab) ? el('div', { className: 'sub' }, i.dated ? date(i.taken) : 'geen opnamedatum') : '');
+    tab === 'trash' && i.copy && i.copy !== '-' ? el('div', { className: 'sub also', title: '/' + i.copy }, 'Staat ook in /' + i.copy) : '',
+    byDate() && (SORTABLE.includes(tab) || tab === 'trash') ? el('div', { className: 'sub' }, i.dated ? date(i.taken) : 'geen opnamedatum') : '');
   t.dataset.id = i.id;
   t.onclick = e => toggle(i.id, e.shiftKey);
   t.ondblclick = () => view(i.id);
@@ -327,41 +331,73 @@ function chooseTrash() {
 }
 
 let trashView = 'all';     // all, alone (geen ander exemplaar) of copied
+let trashFilter = 'all';   // dezelfde indeling als de tabbladen
+const TRASH_FILTERS = [['all', 'Alles', () => true], ['bad', 'Kapot', i => i.status === 2], ['doubt', 'Twijfel', i => i.status === 1],
+  ['small', 'Lage resolutie', i => i.status < 2 && i.w && longEdge(i) < limit()],
+  ['blur', 'Onscherp', i => i.status < 2 && i.sharp !== null && i.sharp < blurLimit()], ['graphic', 'Geen foto', i => i.graphic]];
 
 function renderTrash() {
-  const alone = data.trash.filter(t => t.copy === ''), copied = data.trash.filter(t => t.copy && t.copy !== '-');
-  const unchecked = data.trash.filter(t => t.copy === null).length, checked = alone.length + copied.length > 0;
-  if (!checked) trashView = 'all';
-  const shown = trashView === 'alone' ? alone : trashView === 'copied' ? copied : data.trash;
-  order = shown.map(t => t.id);
-  $('#content').append(el('p', { className: 'note' },
+  const tools = $('#tools'), content = $('#content');
+  content.append(el('p', { className: 'note' },
     data.trash_dir ? `Map: /${data.trash_dir} ` : 'Map: verborgen (.vanish-trash op dezelfde schijf) ',
     el('button', { onclick: chooseTrash }, 'Kies map')));
   if (!data.trash.length) { empty('De prullenbak is leeg'); return renderBar(); }
-  const sw = (value, text) => el('button', { className: trashView === value ? 'on' : '',
-    onclick: () => { trashView = value; selected.clear(); lastClick = null; drawnFor = ''; render(); } }, text);
-  if (checked) $('#tools').append(el('div', { className: 'switch' }, sw('all', 'Alles'),
-    sw('alone', `Geen ander exemplaar ${nl(alone.length)}`), sw('copied', `Staat er nog ${nl(copied.length)}`)));
-  $('#tools').append(el('span', {}, `${nl(shown.length)} bestanden · ${bytes(shown.reduce((s, t) => s + t.size, 0))}`),
-    el('span', { className: 'grow' }),
-    el('button', { onclick: () => action('trash-check', {}) }, checked ? 'Opnieuw controleren' : 'Controleer'),
-    el('button', { onclick: () => { order.forEach(id => selected.add(id)); mark(); } }, 'Alles selecteren'));
-  if (checked && unchecked) $('#content').append(el('p', { className: 'note' },
-    `${nl(unchecked)} bestanden zijn daarna weggegooid en nog niet gecontroleerd.`));
-  const body = el('tbody');
-  $('#content').append(el('div', { className: 'card' }, el('table', {}, body)));
-  fill(body, shown, t => {
-    const name = el('td', {}, t.path);
-    if (t.copy && t.copy !== '-') name.append(el('small', { className: 'also' }, 'Staat ook in /' + t.copy));
-    const pic = el('td', { className: 'mini' });
-    if (t.copy !== '-' && !/\.xmp$/i.test(t.path)) {
-      pic.append(el('img', { loading: 'lazy', alt: '', src: `/api/trash-thumb/${t.id}`, onerror: e => e.target.remove() }));
+
+  // bij wisselen vervalt de selectie, zodat er niets ongezien meegaat
+  const change = set => () => { set(); selected.clear(); lastClick = null; drawnFor = ''; render(); };
+  const sw = (on, text, set, off) => el('button', { className: on ? 'on' : '', disabled: !!off, onclick: change(set) }, text);
+  const group = (...buttons) => el('div', { className: 'switch' }, ...buttons);
+
+  const alone = data.trash.filter(t => t.copy === ''), copied = data.trash.filter(t => t.copy && t.copy !== '-');
+  const unchecked = data.trash.filter(t => t.copy === null).length, checked = alone.length + copied.length > 0;
+  if (!checked) trashView = 'all';
+  let items = trashView === 'alone' ? alone : trashView === 'copied' ? copied : data.trash;
+  if (checked) tools.append(group(sw(trashView === 'all', 'Alles', () => { trashView = 'all'; }),
+    sw(trashView === 'alone', `Geen ander exemplaar ${nl(alone.length)}`, () => { trashView = 'alone'; }),
+    sw(trashView === 'copied', `Staat er nog ${nl(copied.length)}`, () => { trashView = 'copied'; })));
+
+  tools.append(group(...TRASH_FILTERS.map(([key, label, test]) => {
+    const n = items.filter(test).length;
+    return sw(trashFilter === key, `${label} ${nl(n)}`, () => { trashFilter = key; showLight = false; }, !n && trashFilter !== key);
+  })));
+  items = items.filter(TRASH_FILTERS.find(f => f[0] === trashFilter)[2]);
+
+  if (kindOnly || items.some(i => i.kind === 'raw')) {
+    if (kindOnly) items = items.filter(i => i.kind === kindOnly);
+    tools.append(group(...[['Alles', ''], ['JPG', 'jpeg'], ['RAW', 'raw']].map(([text, value]) =>
+      sw(kindOnly === value, text, () => { kindOnly = value; }))));
+  }
+  if (trashFilter === 'bad') {
+    const found = items.filter(light);
+    if (!found.length) showLight = false;
+    items = showLight ? found : items.filter(i => !light(i));
+    if (found.length || items.some(i => damage(i) !== null)) {
+      tools.append(...slider('Schade vanaf', 'damage', 0, 100, 1, 0, v => v + '%'));
+      if (found.length) tools.append(el('button', { onclick: change(() => { showLight = !showLight; }) },
+        showLight ? 'Terug naar zwaarder' : `Toon ${found.length} lichter`));
     }
-    const tr = el('tr', { className: selected.has(t.id) ? 'sel' : '', onclick: e => toggle(t.id, e.shiftKey) },
-      pic, name, el('td', {}, bytes(t.size)), el('td', {}, date(t.deleted)));
-    tr.dataset.id = t.id;
-    return tr;
-  }, 300);
+  }
+  if (trashFilter === 'small') {
+    const n = el('input', { type: 'number', min: 1, step: 100, value: limit(), ariaLabel: 'Lange rand in pixels' });
+    n.onchange = change(() => { if (Number(n.value) > 0) store.set('edge', Math.round(n.value)); });
+    tools.append(el('span', {}, 'Lange rand kleiner dan'), n, el('span', {}, 'px'));
+  }
+  if (trashFilter === 'blur') tools.append(...slider('Gevoeligheid', 'blur', 5, 400, 5, 60, v => String(v)));
+
+  items = [...items].sort(byDate() ? (a, b) => b.dated - a.dated || a.taken - b.taken : (a, b) => a.path.localeCompare(b.path));
+  tools.append(group(sw(!byDate(), 'Op map', () => store.set('order', 'map')), sw(byDate(), 'Op datum', () => store.set('order', 'date'))));
+  order = items.map(i => i.id);
+  tools.append(el('span', { className: 'grow' }),
+    el('span', {}, `${nl(items.length)} bestanden · ${bytes(items.reduce((s, t) => s + t.size, 0))}`),
+    el('button', { onclick: () => action('trash-check', {}) }, checked ? 'Opnieuw scannen' : 'Prullenbak scannen'),
+    el('button', { disabled: !items.length, onclick: () => { order.forEach(id => selected.add(id)); mark(); } }, 'Alles selecteren'));
+  if (checked && unchecked) content.append(el('p', { className: 'note' },
+    `${nl(unchecked)} bestanden zijn daarna weggegooid en nog niet gecontroleerd.`));
+  if (items.length) {
+    const grid = el('div', { className: 'card grid' });
+    content.append(grid);
+    fill(grid, items, i => tile(i), 200);
+  } else empty('Niets gevonden');
   renderBar();
 }
 
@@ -684,13 +720,22 @@ async function markPhoto(ids, value) {
 /* viewer */
 let current = null;
 function view(id) {
-  const i = byId.get(id);
+  const i = find(id);
   if (!i) return;
   current = id;
   $('#vname').textContent = i.path;
   $('#vmeta').textContent = [i.w ? `${i.w} × ${i.h}` : '', bytes(i.size), date(i.taken), ...i.reasons].filter(Boolean).join(' · ');
-  $('#vimg').src = `/api/view/${id}?v=${i.v}`;
+  $('#vimg').src = tab === 'trash' ? `/api/trash-view/${id}` : `/api/view/${id}?v=${i.v}`;
   const b = (text, fn, cls = '') => el('button', { className: cls, onclick: fn }, text);
+  const pick = () => b(selected.has(id) ? 'Deselecteren' : 'Selecteren', () => { toggle(id); view(id); });
+  if (tab === 'trash') {
+    if (i.copy && i.copy !== '-') $('#vmeta').textContent += ' · staat ook in /' + i.copy;
+    $('#vfoot').replaceChildren(b('‹ Vorige', () => step(-1)),
+      b('Terugzetten', () => advance(() => { selected.delete(id); return action('restore', { ids: [id] }); }), 'primary'),
+      pick(), b('Volgende ›', () => step(1)));
+    if (!$('#viewer').open) $('#viewer').showModal();
+    return;
+  }
   $('#vfoot').replaceChildren(
     b('‹ Vorige', () => step(-1)),
     b('Naar prullenbak (Del)', () => viewerTrash(id), 'primary'),
@@ -708,7 +753,7 @@ function step(d) {
 async function advance(job) {
   const at = order.indexOf(current), after = order.slice(at + 1).concat(order.slice(0, at).reverse());
   await job();
-  const next = after.find(id => order.includes(id) && byId.has(id));
+  const next = after.find(id => order.includes(id) && find(id));
   next !== undefined ? view(next) : $('#viewer').close();
 }
 const viewerTrash = id => advance(async () => {
@@ -727,6 +772,7 @@ document.addEventListener('keydown', e => {
   if (!$('#viewer').open || e.repeat) return;
   if (e.key === 'ArrowLeft') step(-1);
   else if (e.key === 'ArrowRight') step(1);
+  else if (tab === 'trash') return;
   else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); viewerTrash(current); }
   else if (e.key === 'r') viewerTurn(1);
   else if (e.key === 'g' && byId.get(current)?.status) viewerApprove(current);

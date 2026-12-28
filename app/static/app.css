@@ -144,7 +144,4 @@ h2{font-size:17px;margin-bottom:8px}
 .switch{max-width:100%;overflow-x:auto}
 @media(max-width:420px){.switch button{padding:4px 9px}}
 .note.range{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-td.mini{width:80px}
-td.mini+td{white-space:normal;word-break:break-all;text-align:left;color:var(--text)}
-td.mini img{display:block;width:64px;height:48px;object-fit:cover;border-radius:6px}
-small.also{display:block;color:var(--soft)}
+.tile .sub.also{color:var(--accent)}

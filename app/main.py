@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import hmac
 import io
+import json
 import os
 import secrets
 import time
@@ -17,7 +18,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.16.0"
+VERSION = "1.17.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -253,7 +254,7 @@ def trash_folder():
 
 @app.post("/api/trash-check")
 def trash_check():
-    return background("Prullenbak controleren", compare.check_trash)
+    return background("Prullenbak scannen", compare.check_trash)
 
 
 @app.get("/api/trash-thumb/<int:i>")
@@ -384,8 +385,21 @@ def view(file_id):
     r = lib.row(file_id)
     if not r:
         abort(404)
+    return large(r, r["path"])
+
+
+@app.get("/api/trash-view/<int:i>")
+def trash_view(i):
+    with lib.lock:
+        t = lib.db.execute("SELECT stored, meta FROM trash WHERE id=?", (i,)).fetchone()
+    if not t or not t["meta"]:
+        abort(404)
+    return large(json.loads(t["meta"]), t["stored"])
+
+
+def large(r, relpath):
     try:
-        path = lib.full(r["path"])
+        path = lib.full(relpath)
         with open(path, "rb") as f:
             raw = f.read()
         if r["kind"] == "raw":
@@ -407,8 +421,8 @@ def view(file_id):
         out.seek(0)
         return send_file(out, mimetype="image/jpeg", max_age=3600)
     except Exception:
-        if os.path.exists(lib.thumb_path(r["path"])):
-            return send_file(lib.thumb_path(r["path"]), mimetype="image/jpeg")
+        if os.path.exists(lib.thumb_path(relpath)):
+            return send_file(lib.thumb_path(relpath), mimetype="image/jpeg")
         abort(404)
 
 

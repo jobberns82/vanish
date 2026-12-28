@@ -2,6 +2,7 @@
 import bisect
 import json
 import os
+import time
 import re
 import time
 import uuid
@@ -320,13 +321,39 @@ def plan():
     return out
 
 
+def rescan_trash():
+    """De prullenbak opnieuw onderzoeken, inclusief de herkenning van niet-foto's."""
+    done = lib.rescan_trash()
+    paths, failed = list(done), []
+    lib.job.update(done=0, total=len(paths))
+    for i in range(0, len(paths), 100):
+        batch = {p: {**done[p][1], "path": done[p][0]["stored"]} for p in paths[i:i + 100]}
+        for path, (camera, graphic, subsec) in sorter.detect(batch, failed).items():
+            t, meta = done[path]
+            meta.update(camera=camera, graphic=graphic, subsec=subsec)
+            with lib.lock, lib.db:
+                lib.db.execute("UPDATE trash SET meta=? WHERE id=?", (json.dumps(meta), t["id"]))
+        lib.job["done"] += len(batch)
+
+
 def check_trash():
     """Staat van elke weggegooide foto buiten de prullenbak nog een gelijke of betere versie?
 
+    Eerst worden alle toegevoegde mappen nagelopen, ook wat nooit gescand is.
     Alleen bij zeker bewijs telt een exemplaar; bij twijfel meldt de controle er geen.
     """
+    if not lib.start_scan(*[lib.rel(m) for m in lib.MOUNTS]):
+        raise RuntimeError("Er loopt al een scan")
+    while lib.state["running"]:
+        lib.job.update(done=lib.state["done"], total=lib.state["total"])
+        time.sleep(0.5)
+    if lib.state["error"]:
+        raise RuntimeError(lib.state["error"])
+    if lib.cancel.is_set():
+        return {"failed": []}  # afgebroken: een halve controle zegt niets
     if sorter.unread():
         sorter.read()
+    rescan_trash()
     with lib.lock:
         rows = lib.db.execute("SELECT * FROM files ORDER BY path").fetchall()
         thrown = lib.db.execute("SELECT * FROM trash ORDER BY id").fetchall()

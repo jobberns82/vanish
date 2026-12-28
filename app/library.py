@@ -682,10 +682,63 @@ def trash(ids, with_pair):
 
 
 def trash_list():
+    """De prullenbak met dezelfde gegevens als de andere overzichten, zodat de filters ook werken."""
     with lock:
         rows = db.execute("SELECT * FROM trash ORDER BY deleted DESC, id DESC").fetchall()
-    return [{"id": r["id"], "path": r["origin"], "size": r["size"], "deleted": r["deleted"], "copy": r["copy"]}
-            for r in rows if available(r["origin"])]
+    out = []
+    for r in rows:
+        if not available(r["origin"]):
+            continue
+        m = json.loads(r["meta"]) if r["meta"] else {}
+        out.append({"id": r["id"], "path": r["origin"], "size": r["size"], "deleted": r["deleted"], "copy": r["copy"],
+                    "kind": m.get("kind", "other"), "status": 0 if m.get("approved") else m.get("status", 0),
+                    "reasons": json.loads(m.get("reasons") or "[]"), "w": m.get("width", 0), "h": m.get("height", 0),
+                    "sharp": m.get("sharp"), "taken": m.get("taken") or m.get("mtime") or r["deleted"],
+                    "dated": bool(m.get("taken")), "graphic": not_photo({"nophoto": m.get("nophoto"), "graphic": m.get("graphic")}) if m else "",
+                    "thumb": bool(m) and os.path.exists(thumb_path(r["stored"])), "pair": [], "preview": 0, "v": 0})
+    return out
+
+
+def rescan_trash():
+    """Onderzoekt alles in de prullenbak opnieuw, alsof het nog nooit gezien is."""
+    with lock:
+        rows = db.execute("SELECT id, origin, stored, meta FROM trash WHERE meta != ''").fetchall()
+    jobs, done = queue.Queue(), {}
+    for t in rows:
+        try:
+            path = full(t["stored"])
+        except ValueError:
+            continue
+        if os.path.isfile(path):
+            jobs.put((t, path))
+    job.update(done=0, total=jobs.qsize())
+
+    def consume():
+        w = Worker()
+        try:
+            while True:
+                try:
+                    t, path = jobs.get_nowait()
+                except queue.Empty:
+                    return
+                res = w.run((path, thumb_path(t["stored"])))
+                if "error" not in res:
+                    meta = json.loads(t["meta"])
+                    meta.update({k: res[k] for k in ("status", "width", "height", "sha", "hash", "sharp", "taken", "preview")},
+                                reasons=json.dumps(res["reasons"]), version=analyze.VERSION,
+                                kind=analyze.kind_of(path), approved=0, nophoto=None)
+                    done[path] = (t, meta)
+                job["done"] += 1
+        finally:
+            w.stop()
+
+    count = int(os.environ.get("WORKERS", 0)) or max(1, min(6, (os.cpu_count() or 2) - 1))
+    threads = [threading.Thread(target=consume) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return done
 
 
 def restore_one(i):

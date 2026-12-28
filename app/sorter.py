@@ -101,6 +101,29 @@ def unread():
         return lib.db.execute("SELECT COUNT(*) FROM files WHERE camera IS NULL").fetchone()[0]
 
 
+def detect(paths, failed):
+    """{volledig pad: (camera, reden waarom het geen foto is, onderdeel van een seconde)}."""
+    found = {}
+    try:
+        p = subprocess.run(["exiftool", "-j", "-Make", "-Model", "-UserComment", "-SubSecTimeOriginal", *paths],
+                           capture_output=True, timeout=600)
+        for tags in json.loads(p.stdout.decode("utf-8", "replace") or "[]"):
+            found[tags.get("SourceFile")] = tags
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        failed.append(f"{next(iter(paths.values()))['path']}: {e}")
+    out = {}
+    for path, r in paths.items():
+        tags = found.get(path, {})
+        make, model = (str(tags.get(k, "")).strip() for k in ("Make", "Model"))
+        camera = f"{make}|{model}" if make or model else ""
+        try:
+            reason = "" if camera or r["kind"] == "raw" else graphic_reason(r, str(tags.get("UserComment", "")))
+        except Exception:
+            reason = ""
+        out[path] = (camera, reason, str(tags.get("SubSecTimeOriginal", "")).strip())
+    return out
+
+
 def read():
     """Leest per foto de camera en bepaalt of het een foto is. Wijzigt geen bestanden."""
     with lib.lock:
@@ -115,25 +138,9 @@ def read():
                 paths[lib.full(r["path"])] = r
             except ValueError:
                 pass
-        found = {}
-        try:
-            p = subprocess.run(["exiftool", "-j", "-Make", "-Model", "-UserComment", "-SubSecTimeOriginal", *paths],
-                               capture_output=True, timeout=600)
-            for tags in json.loads(p.stdout.decode("utf-8", "replace") or "[]"):
-                found[tags.get("SourceFile")] = tags
-        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-            failed.append(f"{batch[0]['path']}: {e}")
         # elke regel krijgt een uitkomst, anders blijft het lezen zich herhalen
         updates = [("", "", "", r["id"]) for r in batch if r not in paths.values()]
-        for path, r in paths.items():
-            tags = found.get(path, {})
-            make, model = (str(tags.get(k, "")).strip() for k in ("Make", "Model"))
-            camera = f"{make}|{model}" if make or model else ""
-            try:
-                reason = "" if camera or r["kind"] == "raw" else graphic_reason(r, str(tags.get("UserComment", "")))
-            except Exception:
-                reason = ""
-            updates.append((camera, reason, str(tags.get("SubSecTimeOriginal", "")).strip(), r["id"]))
+        updates += [(*found, paths[path]["id"]) for path, found in detect(paths, failed).items()]
         with lib.lock, lib.db:
             lib.db.executemany("UPDATE files SET camera=?, graphic=?, subsec=? WHERE id=?", updates)
         lib.job["done"] += len(batch)
