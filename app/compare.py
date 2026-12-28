@@ -1,5 +1,6 @@
 """Twee mappen vergelijken: B wordt opgeruimd en vult A aan. Uit A gaat nooit iets weg."""
 import bisect
+import json
 import os
 import re
 import time
@@ -317,6 +318,37 @@ def plan():
         item("add", b, None, sure, os.path.join(folder, os.path.basename(b["path"])))
     out["items"].sort(key=lambda i: i["b"])
     return out
+
+
+def check_trash():
+    """Staat van elke weggegooide foto buiten de prullenbak nog een gelijke of betere versie?
+
+    Alleen bij zeker bewijs telt een exemplaar; bij twijfel meldt de controle er geen.
+    """
+    if sorter.unread():
+        sorter.read()
+    with lib.lock:
+        rows = lib.db.execute("SELECT * FROM files ORDER BY path").fetchall()
+        thrown = lib.db.execute("SELECT * FROM trash ORDER BY id").fetchall()
+    main = Main([r for r in rows if r["version"] == analyze.VERSION and not lib.in_trash(lib.full(r["path"]))])
+    results, safe, alone = [], 0, 0
+    for t in lib.track(thrown):
+        copy = "-"
+        if t["meta"]:
+            b = json.loads(t["meta"])
+            b["path"] = t["stored"]  # daar hoort de bewaarde miniatuur bij
+            for key in ("camera", "subsec", "graphic", "nophoto"):
+                b.setdefault(key, None)
+            a, sure, _ = main.match(b)
+            copy = ""
+            if a is not None and sure and os.path.exists(lib.full(a["path"])):
+                if a["sha"] == b["sha"] or (state(a) < 2 and state(a) <= state(b) and pixels(a) >= pixels(b) * 0.98):
+                    copy = a["path"]
+            safe, alone = safe + bool(copy), alone + (not copy)
+        results.append((copy, t["id"]))
+    with lib.lock, lib.db:
+        lib.db.executemany("UPDATE trash SET copy=? WHERE id=?", results)
+    return {"safe": safe, "alone": alone, "failed": []}
 
 
 def run(ids):

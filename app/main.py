@@ -17,7 +17,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.15.0"
+VERSION = "1.16.0"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -249,6 +249,20 @@ def trash_folder():
     except (ValueError, OSError) as e:
         return jsonify(error=getattr(e, "strerror", None) or str(e)), 400
     return background("Prullenbak verhuizen", lib.move_trash)
+
+
+@app.post("/api/trash-check")
+def trash_check():
+    return background("Prullenbak controleren", compare.check_trash)
+
+
+@app.get("/api/trash-thumb/<int:i>")
+def trash_thumb(i):
+    with lib.lock:
+        t = lib.db.execute("SELECT stored FROM trash WHERE id=?", (i,)).fetchone()
+    if not t or not os.path.exists(lib.thumb_path(t["stored"])):
+        abort(404)
+    return send_file(lib.thumb_path(t["stored"]), mimetype="image/jpeg", max_age=0)
 
 
 @app.post("/api/restore")

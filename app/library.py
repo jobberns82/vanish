@@ -34,6 +34,9 @@ with lock, db:
         sha TEXT, hash TEXT, sharp REAL, taken REAL, preview INTEGER, approved INTEGER DEFAULT 0)""")
     db.execute("""CREATE TABLE IF NOT EXISTS trash(
         id INTEGER PRIMARY KEY, origin TEXT, stored TEXT, size INTEGER, deleted REAL, meta TEXT)""")
+    # copy: NULL = niet gecontroleerd, '' = geen ander exemplaar, '-' = geen foto, anders het pad
+    if "copy" not in [c["name"] for c in db.execute("PRAGMA table_info(trash)")]:
+        db.execute("ALTER TABLE trash ADD COLUMN copy TEXT")
     if "rev" not in [c["name"] for c in db.execute("PRAGMA table_info(files)")]:
         db.execute("ALTER TABLE files ADD COLUMN rev INTEGER DEFAULT 0")
     # camera en graphic: NULL = nog niet gelezen; nophoto: eigen keuze van de gebruiker
@@ -681,7 +684,7 @@ def trash(ids, with_pair):
 def trash_list():
     with lock:
         rows = db.execute("SELECT * FROM trash ORDER BY deleted DESC, id DESC").fetchall()
-    return [{"id": r["id"], "path": r["origin"], "size": r["size"], "deleted": r["deleted"]}
+    return [{"id": r["id"], "path": r["origin"], "size": r["size"], "deleted": r["deleted"], "copy": r["copy"]}
             for r in rows if available(r["origin"])]
 
 

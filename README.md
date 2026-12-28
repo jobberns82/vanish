@@ -16,7 +16,7 @@ Gebruik `docker-compose.yml`, voeg je fotomappen toe (links je eigen map, rechts
 - **Sorteren**: verplaatst de foto's in de gekozen map naar `jaar/maand` (zoals `2014/september`) of naar `jaar/maand/datum`, RAW in de submap `RAW`. Foto's van een telefoon (en WhatsApp) gaan naar `Mobiel` naast die map. Per dag kun je een naam geven; dagen vlak na elkaar met dezelfde naam komen samen in één map. Zonder opnamedatum blijft een foto staan.
 - **Vergelijken**: map A is de hoofdopslag, map B wordt opgeruimd (beide met submappen). Dubbele foto's gaan uit B naar de prullenbak, een betere versie uit B komt naast die in A te staan en foto's die in A ontbreken uit een periode die A al heeft, verhuizen naar A. Uit A gaat nooit iets weg. Alles eerst als voorstel, en ongedaan te maken.
 - **Geen foto**: screenshots, logo's en tekeningen. Controleer ze zelf; bij sorteren gaan ze naar `Screenshots en logo's`.
-- **Prullenbak**: bestanden gaan naar `.vanish-trash` op dezelfde schijf, of naar een map die je zelf kiest (met dezelfde mappenindeling), en zijn terug te zetten.
+- **Prullenbak**: bestanden gaan naar `.vanish-trash` op dezelfde schijf, of naar een map die je zelf kiest (met dezelfde mappenindeling), en zijn terug te zetten. **Controleer** zoekt bij elke weggegooide foto of er nog een gelijke of betere versie buiten de prullenbak staat.
 
 ## Grenzen
 Niet elke beschadiging is automatisch te herkennen. Maak vooraf een kopie van de collectie.

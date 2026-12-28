@@ -326,20 +326,39 @@ function chooseTrash() {
   }, true, 'Kies een lege map of typ een nieuwe naam.');
 }
 
+let trashView = 'all';     // all, alone (geen ander exemplaar) of copied
+
 function renderTrash() {
-  order = data.trash.map(t => t.id);
+  const alone = data.trash.filter(t => t.copy === ''), copied = data.trash.filter(t => t.copy && t.copy !== '-');
+  const unchecked = data.trash.filter(t => t.copy === null).length, checked = alone.length + copied.length > 0;
+  if (!checked) trashView = 'all';
+  const shown = trashView === 'alone' ? alone : trashView === 'copied' ? copied : data.trash;
+  order = shown.map(t => t.id);
   $('#content').append(el('p', { className: 'note' },
     data.trash_dir ? `Map: /${data.trash_dir} ` : 'Map: verborgen (.vanish-trash op dezelfde schijf) ',
     el('button', { onclick: chooseTrash }, 'Kies map')));
   if (!data.trash.length) { empty('De prullenbak is leeg'); return renderBar(); }
-  $('#tools').append(el('span', {}, `${data.trash.length} bestanden · ${bytes(data.trash.reduce((s, t) => s + t.size, 0))}`),
+  const sw = (value, text) => el('button', { className: trashView === value ? 'on' : '',
+    onclick: () => { trashView = value; selected.clear(); lastClick = null; drawnFor = ''; render(); } }, text);
+  if (checked) $('#tools').append(el('div', { className: 'switch' }, sw('all', 'Alles'),
+    sw('alone', `Geen ander exemplaar ${nl(alone.length)}`), sw('copied', `Staat er nog ${nl(copied.length)}`)));
+  $('#tools').append(el('span', {}, `${nl(shown.length)} bestanden · ${bytes(shown.reduce((s, t) => s + t.size, 0))}`),
     el('span', { className: 'grow' }),
+    el('button', { onclick: () => action('trash-check', {}) }, checked ? 'Opnieuw controleren' : 'Controleer'),
     el('button', { onclick: () => { order.forEach(id => selected.add(id)); mark(); } }, 'Alles selecteren'));
+  if (checked && unchecked) $('#content').append(el('p', { className: 'note' },
+    `${nl(unchecked)} bestanden zijn daarna weggegooid en nog niet gecontroleerd.`));
   const body = el('tbody');
   $('#content').append(el('div', { className: 'card' }, el('table', {}, body)));
-  fill(body, data.trash, t => {
+  fill(body, shown, t => {
+    const name = el('td', {}, t.path);
+    if (t.copy && t.copy !== '-') name.append(el('small', { className: 'also' }, 'Staat ook in /' + t.copy));
+    const pic = el('td', { className: 'mini' });
+    if (t.copy !== '-' && !/\.xmp$/i.test(t.path)) {
+      pic.append(el('img', { loading: 'lazy', alt: '', src: `/api/trash-thumb/${t.id}`, onerror: e => e.target.remove() }));
+    }
     const tr = el('tr', { className: selected.has(t.id) ? 'sel' : '', onclick: e => toggle(t.id, e.shiftKey) },
-      el('td', {}, t.path), el('td', {}, bytes(t.size)), el('td', {}, date(t.deleted)));
+      pic, name, el('td', {}, bytes(t.size)), el('td', {}, date(t.deleted)));
     tr.dataset.id = t.id;
     return tr;
   }, 300);
