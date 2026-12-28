@@ -70,6 +70,15 @@ const TABS = [['bad', 'Kapot'], ['doubt', 'Twijfel'], ['exact', 'Duplicaten'], [
 const longEdge = i => Math.max(i.w, i.h);
 const limit = () => Number(store.get('edge', 800));
 const blurLimit = () => Number(store.get('blur', 60));
+const damageLimit = () => Number(store.get('damage', 0));
+let showLight = false;   // in Kapot: juist de lichter beschadigde tonen
+// Alleen grijze en uitgesmeerde vlakken zijn te meten; bij elke andere vorm van schade is het aandeel onbekend (null).
+function damage(i) {
+  if (i.reasons.includes('Plotselinge kleurverschuiving')) return null;
+  const found = i.reasons.map(r => /(?:vlak onderaan|vlakken|grijs vlak|strook onderaan) \((\d+)%\)/.exec(r)).filter(Boolean);
+  return found.length ? Math.max(...found.map(m => Number(m[1]))) : null;
+}
+const light = i => damage(i) !== null && damage(i) < damageLimit();
 const bytes = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.ceil(n / 1e3) + ' kB';
 const base = p => p.slice(p.lastIndexOf('/') + 1);
 const date = t => new Date(t * 1000).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -195,7 +204,18 @@ function render() {
     if (!busy && !running) return action('read', {});
   }
 
-  const items = list(tab);
+  let items = list(tab), lighter = 0;
+  if (tab === 'bad') {
+    const found = items.filter(light);
+    lighter = found.length;
+    if (!lighter) showLight = false;
+    items = showLight ? found : items.filter(i => !light(i));
+    if (found.length || items.some(i => damage(i) !== null)) {
+      tools.append(...slider('Schade vanaf', 'damage', 0, 100, 1, 0, v => v + '%'));
+      if (lighter) tools.append(el('button', { onclick: () => { showLight = !showLight; selected.clear(); render(); } },
+        showLight ? 'Terug naar zwaarder' : `Toon ${lighter} lichter`));
+    }
+  }
   order = items.map(i => i.id);
   if (tab === 'small') {
     const n = el('input', { type: 'number', min: 1, step: 100, value: limit(), ariaLabel: 'Lange rand in pixels' });
