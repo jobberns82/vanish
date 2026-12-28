@@ -308,7 +308,7 @@ function renderTrash() {
 }
 
 /* vergelijken */
-const KINDS = [['remove', 'Dubbel'], ['replace', 'Vervangen'], ['add', 'Aanvullen'], ['doubt', 'Twijfel']];
+const KINDS = [['remove', 'Dubbel'], ['better', 'Beter'], ['add', 'Aanvullen'], ['doubt', 'Twijfel']];
 let kind = 'remove';
 let flipped = new Set();   // afwijkingen van het voorstel: zeker staat aan, twijfel uit
 const chosen = i => i.sure !== flipped.has(i.id);
@@ -321,7 +321,7 @@ async function renderCompare() {
   if (mine !== renderId) return;
   cmp = { a: cmp.a ?? set.a, b: cmp.b ?? set.b };
   if (data.unread && !busy && !running) return action('read', {});
-  const p = await api('compare/plan', { damage: Number(store.get('cmpdamage', 10)) });
+  const p = await api('compare/plan', {});
   if (mine !== renderId) return;
 
   const path = f => f === null || f === undefined ? 'Nog niet gekozen' : '/' + f;
@@ -343,7 +343,7 @@ async function renderCompare() {
   const picked = () => p.items.filter(chosen);
   const go = el('button', { className: 'primary', onclick: async () => {
     const list = picked(), n = k => list.filter(i => i.action === k).length;
-    const text = `${nl(n('remove'))} dubbele uit B naar de prullenbak\n${nl(n('replace'))} in A vervangen door de betere uit B\n${nl(n('add'))} van B naar A verplaatsen`;
+    const text = `${nl(n('remove'))} dubbele uit B naar de prullenbak\n${nl(n('better'))} betere uit B naast de versie in A zetten\n${nl(n('add'))} van B naar A verplaatsen`;
     if (await ask(text, 'Uitvoeren')) { flipped.clear(); await action('compare/run', { ids: list.map(i => i.id) }); }
   } });
   const count = () => { go.textContent = `Uitvoeren (${nl(picked().length)})`; go.disabled = !picked().length; };
@@ -352,9 +352,7 @@ async function renderCompare() {
       el('button', { className: k === kind ? 'on' : '', disabled: !of(k).length, onclick: () => { kind = k; drawnFor = ''; render(); } }, `${label} ${nl(of(k).length)}`))),
     el('span', { className: 'grow' }), ...undoButton(p.undo), go);
   content.append(el('p', { className: 'note' }, `Alleen in B en niet in een periode van A: ${nl(p.only)} blijven staan.` +
-    (p.skipped ? ` ${nl(p.skipped)} kapotte bestanden en niet-foto's blijven ook staan.` : '')));
-
-  content.append(el('p', { className: 'note range' }, ...slider('Kapot uit B meenemen tot', 'cmpdamage', 0, 50, 1, 10, v => v + '% schade')));
+    (p.skipped ? ` ${nl(p.skipped)} onleesbare bestanden en niet-foto's blijven ook staan.` : '')));
   const list = of(kind);
   if (!list.length) return content.append(el('div', { className: 'card empty' }, p.items.length ? 'Niets in deze lijst' : 'Niets te doen'));
   const all = on => () => { list.forEach(i => (i.sure === on) ? flipped.delete(i.id) : flipped.add(i.id)); render(); };
@@ -366,7 +364,7 @@ async function renderCompare() {
     el('img', { loading: 'lazy', alt: '', src: `/api/thumb/${id}?v=${v}`, onclick: e => { e.preventDefault(); view(id); } }),
     el('div', {}, el('span', {}, el('b', {}, tag + ' '), file),
       el('small', { className: status === 2 ? 'bad' : status ? 'warn' : '' }, `${taken ? date(taken) : 'geen opnamedatum'} · ${w} × ${h} · ${bytes(size)}${status === 2 ? ' · kapot' : status ? ' · twijfel' : ''}`)));
-  const WHAT = { remove: 'Weg uit B', replace: 'B vervangt A', add: 'Naar A' };
+  const WHAT = { remove: 'Weg uit B', better: 'Naast A', add: 'Naar A' };
   fill(card, list, i => {
     const box = el('input', { type: 'checkbox', checked: chosen(i), ariaLabel: WHAT[i.action] });
     box.onchange = () => { box.checked === i.sure ? flipped.delete(i.id) : flipped.add(i.id); count(); };
