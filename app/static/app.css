@@ -1,5 +1,5 @@
-:root{--bg:#f4f5f7;--card:#fff;--text:#161a23;--soft:#697083;--line:#e3e5ea;--accent:#4f46e5;--on:#fff;--bad:#d92d20;--warn:#b7791f;--sel:#eeecfd}
-:root[data-theme=dark]{--bg:#0e1015;--card:#171a21;--text:#e8eaf0;--soft:#969db0;--line:#282c36;--accent:#8b85f6;--on:#12111f;--bad:#f97066;--warn:#e0a84a;--sel:#23223a}
+:root{--bg:#f4f5f7;--card:#fff;--text:#161a23;--soft:#697083;--line:#e3e5ea;--accent:#475569;--on:#fff;--bad:#d92d20;--warn:#b7791f;--sel:#e7ebf1}
+:root[data-theme=dark]{--bg:#0e1015;--card:#171a21;--text:#e8eaf0;--soft:#969db0;--line:#282c36;--accent:#a9b4c4;--on:#12151c;--bad:#f97066;--warn:#e0a84a;--sel:#262c37}
 *{box-sizing:border-box;margin:0}
 [hidden]{display:none!important}
 body{background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}

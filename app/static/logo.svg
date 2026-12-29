@@ -1,1 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g fill="#4f46e5"><path d="M10 8h26v48H10a8 8 0 0 1-8-8V16a8 8 0 0 1 8-8z"/><rect x="39" y="8" width="10" height="10" rx="2"/><rect x="52" y="15" width="8" height="8" rx="2" opacity=".6"/><rect x="39" y="22" width="10" height="10" rx="2" opacity=".85"/><rect x="51" y="30" width="6" height="6" rx="1.5" opacity=".45"/><rect x="39" y="36" width="8" height="8" rx="2" opacity=".65"/><rect x="50" y="45" width="5" height="5" rx="1.2" opacity=".3"/><rect x="39" y="48" width="8" height="8" rx="2" opacity=".5"/></g><circle cx="15" cy="23" r="5" fill="#fff"/><path d="M6 48l13-16 8 9 4-4 5 6v5z" fill="#fff"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 36 477 477">
+<defs>
+<mask id="gat" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><rect width="512" height="512" fill="#fff"/>
+<g transform="translate(346 328) rotate(36)" fill="#000" stroke="#000" stroke-width="34" stroke-linejoin="round"><rect x="-15" y="-236" width="30" height="210" rx="15"/>
+<rect x="-55" y="-44" width="110" height="46" rx="14"/>
+<path d="M-52 2H52C62 46 76 86 94 122Q97 134 84 138Q0 160 -84 138Q-97 134 -94 122C-76 86 -62 46 -52 2Z"/></g></mask>
+<mask id="haren" maskUnits="userSpaceOnUse" x="-256" y="-256" width="512" height="512"><rect x="-256" y="-256" width="512" height="512" fill="#fff"/>
+<path d="M-24 44L-44 147M0 44V150M24 44L44 147" stroke="#000" stroke-width="10" stroke-linecap="round"/>
+<rect x="-70" y="-4" width="140" height="10" fill="#000"/></mask>
+</defs>
+<g mask="url(#gat)">
+<rect x="43" y="79" width="370" height="326" rx="66" fill="none" stroke="#64748b" stroke-width="42"/>
+<circle cx="146" cy="178" r="34" fill="#a9b4c4"/>
+<path d="M82 348L168 248Q180 235 192 248L232 290L260 262Q272 251 284 262L360 348Q370 364 350 366H92Q74 364 82 348Z" fill="#a9b4c4"/>
+</g>
+<g transform="translate(346 328) rotate(36)"><g mask="url(#haren)">
+<rect x="-15" y="-236" width="30" height="210" rx="15" fill="#475569"/>
+<path d="M-52 2H52C62 46 76 86 94 122Q97 134 84 138Q0 160 -84 138Q-97 134 -94 122C-76 86 -62 46 -52 2Z" fill="#64748b"/>
+<rect x="-55" y="-44" width="110" height="46" rx="14" fill="#475569"/>
+</g></g></svg>
