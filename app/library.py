@@ -103,6 +103,19 @@ def thumb_path(relpath):
     return os.path.join(THUMBS, h[:2], h + ".jpg")
 
 
+def reason(e):
+    """De melding van een fout, zonder technische voorloop."""
+    return getattr(e, "strerror", None) or str(e)
+
+
+def same_file(a, b):
+    """Is dit op de schijf een en hetzelfde bestand of dezelfde map, ook via twee koppelingen?"""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def printable(s):
     try:
         s.encode("utf-8")
@@ -148,6 +161,34 @@ class Worker:
             self.proc.kill()
             self.proc.join(5)
             self.proc = None
+
+
+def run_workers(jobs, handle):
+    """Verdeelt de wachtrij over een paar leesprocessen; handle(worker, klus) verwerkt er een."""
+    problems = []
+
+    def consume():
+        w = Worker()
+        try:
+            while not cancel.is_set() and not problems:
+                try:
+                    item = jobs.get_nowait()
+                except queue.Empty:
+                    return
+                handle(w, item)
+        except Exception as e:  # bijvoorbeeld een volle schijf: niet stil doorgaan
+            problems.append(e)
+        finally:
+            w.stop()
+
+    count = int(os.environ.get("WORKERS", 0)) or max(1, min(6, (os.cpu_count() or 2) - 1))
+    threads = [threading.Thread(target=consume) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if problems:
+        raise problems[0]
 
 
 def adopt():
@@ -255,30 +296,17 @@ def _scan(folders, done=None):
             else:
                 jobs.put((r, p, st))
 
-        def consume():
-            w = Worker()
-            try:
-                while not cancel.is_set():
-                    try:
-                        r, p, st = jobs.get_nowait()
-                    except queue.Empty:
-                        return
-                    state["current"] = r
-                    res = w.run((p, thumb_path(r)))
-                    if "error" in res:
-                        state["skipped"] += 1
-                    else:
-                        _store(r, p, st, res)
-                    state["done"] += 1
-            finally:
-                w.stop()
+        def examine(w, item):
+            r, p, st = item
+            state["current"] = r
+            res = w.run((p, thumb_path(r)))
+            if "error" in res:
+                state["skipped"] += 1
+            else:
+                _store(r, p, st, res)
+            state["done"] += 1
 
-        count = int(os.environ.get("WORKERS", 0)) or max(1, min(6, (os.cpu_count() or 2) - 1))
-        threads = [threading.Thread(target=consume) for _ in range(count)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        run_workers(jobs, examine)
 
         if not cancel.is_set():
             with lock, db:
@@ -562,9 +590,32 @@ def _own_spot(origin, folder):
     make_dirs(os.path.dirname(target))
     stem, ext = os.path.splitext(target)
     n = 2
-    while os.path.exists(target):
+    while os.path.exists(target) or _listed(rel(target)):
         target, n = f"{stem}_{n}{ext}", n + 1
     return target
+
+
+def _listed(stored):
+    """Hoort deze plek al bij een regel in de prullenbak (ook als het bestand weg is)?"""
+    with lock:
+        return db.execute("SELECT 1 FROM trash WHERE stored=?", (stored,)).fetchone() is not None
+
+
+def _add_to_trash(origin, stored, size, meta):
+    """Een nummer wordt nooit hergebruikt: een oude verwijzing kan dan niet op iets anders slaan."""
+    with lock, db:
+        highest = db.execute("SELECT COALESCE(MAX(id), 0) FROM trash").fetchone()[0]
+        number = max(highest, int(get_setting("trash_seq", 0))) + 1
+        db.execute("INSERT INTO trash(id,origin,stored,size,deleted,meta) VALUES(?,?,?,?,?,?)",
+                   (number, origin, stored, size, time.time(), meta))
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trash_seq',?)", (str(number),))
+    return number
+
+
+def _forget(number):
+    """Haalt een regel uit de prullenbak, ook uit wat 'ongedaan maken' onthoudt."""
+    db.execute("DELETE FROM trash WHERE id=?", (number,))
+    db.execute("DELETE FROM renames WHERE trash=?", (number,))
 
 
 def _hidden_spot(path, base):
@@ -592,10 +643,12 @@ def _move_to_trash(path, meta):
             _rmdir(os.path.dirname(target))
             target = _hidden_spot(path, os.path.dirname(path))
             os.rename(path, target)
-    _keep_thumb(rel(path), rel(target))
-    with lock, db:
-        return db.execute("INSERT INTO trash(origin,stored,size,deleted,meta) VALUES(?,?,?,?,?)",
-                          (rel(path), rel(target), size, time.time(), meta)).lastrowid
+    try:
+        _keep_thumb(rel(path), rel(target))
+        return _add_to_trash(rel(path), rel(target), size, meta)
+    except (OSError, sqlite3.Error) as e:  # niet te registreren (volle schijf): terugzetten
+        _shift(target, path)
+        raise OSError(0, f"niet verplaatst: {reason(e)}")
 
 
 def _tidy(path):
@@ -649,7 +702,7 @@ def move_trash():
                 old_roots.add(src[:src.index(os.sep + TRASH + os.sep)] + os.sep + TRASH)
             done += 1
         except (OSError, ValueError) as e:
-            failed.append(f'{t["origin"]}: {getattr(e, "strerror", None) or e}')
+            failed.append(f'{t["origin"]}: {reason(e)}')
     for root in old_roots:
         _rmdir(root)
     return {"moved": done, "failed": failed}
@@ -676,8 +729,8 @@ def trash(ids, with_pair):
                     _move_to_trash(s, "")
             with lock, db:
                 db.execute("DELETE FROM files WHERE id=?", (file_id,))
-        except OSError as e:
-            failed.append(f'{r["path"]}: {e.strerror}')
+        except (OSError, ValueError) as e:
+            failed.append(f'{r["path"]}: {reason(e)}')
     return {"moved": moved, "failed": failed}
 
 
@@ -712,32 +765,20 @@ def rescan_trash():
         if os.path.isfile(path):
             jobs.put((t, path))
     job.update(done=0, total=jobs.qsize())
+    cancel.clear()
 
-    def consume():
-        w = Worker()
-        try:
-            while True:
-                try:
-                    t, path = jobs.get_nowait()
-                except queue.Empty:
-                    return
-                res = w.run((path, thumb_path(t["stored"])))
-                if "error" not in res:
-                    meta = json.loads(t["meta"])
-                    meta.update({k: res[k] for k in ("status", "width", "height", "sha", "hash", "sharp", "taken", "preview")},
-                                reasons=json.dumps(res["reasons"]), version=analyze.VERSION,
-                                kind=analyze.kind_of(path), approved=0, nophoto=None)
-                    done[path] = (t, meta)
-                job["done"] += 1
-        finally:
-            w.stop()
+    def examine(w, item):
+        t, path = item
+        res = w.run((path, thumb_path(t["stored"])))
+        if "error" not in res:
+            meta = json.loads(t["meta"])
+            meta.update({k: res[k] for k in ("status", "width", "height", "sha", "hash", "sharp", "taken", "preview")},
+                        reasons=json.dumps(res["reasons"]), version=analyze.VERSION,
+                        kind=analyze.kind_of(path), approved=0, nophoto=None)
+            done[path] = (t, meta)
+        job["done"] += 1
 
-    count = int(os.environ.get("WORKERS", 0)) or max(1, min(6, (os.cpu_count() or 2) - 1))
-    threads = [threading.Thread(target=consume) for _ in range(count)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    run_workers(jobs, examine)
     return done
 
 
@@ -750,7 +791,7 @@ def restore_one(i):
     src, dst = full(t["stored"]), full(t["origin"])
     if os.path.exists(dst):
         raise OSError(0, "er staat al een bestand op deze plek")
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    make_dirs(os.path.dirname(dst))
     _shift(src, dst)
     _tidy(src)
     kept = thumb_path(t["stored"])
@@ -758,10 +799,11 @@ def restore_one(i):
         os.makedirs(os.path.dirname(thumb_path(t["origin"])), exist_ok=True)
         os.replace(kept, thumb_path(t["origin"]))
     with lock, db:
-        db.execute("DELETE FROM trash WHERE id=?", (i,))
+        _forget(i)
         if t["meta"]:
             m = json.loads(t["meta"])
             m.pop("id", None)
+            m["path"] = t["origin"]
             db.execute(f'INSERT OR REPLACE INTO files({",".join(m)}) VALUES({",".join("?" * len(m))})',
                        list(m.values()))
 
@@ -776,8 +818,8 @@ def restore(ids):
         try:
             restore_one(i)
             done += 1
-        except OSError as e:
-            failed.append(f'{t["origin"]}: {e.strerror}')
+        except (OSError, ValueError) as e:
+            failed.append(f'{t["origin"]}: {reason(e)}')
     return {"restored": done, "failed": failed}
 
 
@@ -802,10 +844,10 @@ def purge(ids):
             if os.path.exists(thumb) and not os.path.exists(full(t["origin"])):
                 os.remove(thumb)
             with lock, db:
-                db.execute("DELETE FROM trash WHERE id=?", (i,))
+                _forget(i)
             done += 1
-        except OSError as e:
-            failed.append(f'{t["origin"]}: {e.strerror}')
+        except (OSError, ValueError) as e:
+            failed.append(f'{t["origin"]}: {reason(e)}')
     return {"purged": done, "failed": failed}
 
 
@@ -840,8 +882,8 @@ def extract(ids):
             st = os.stat(target)
             _store(rel(target), target, st, analyze.analyze(target, thumb_path(rel(target))))
             done += 1
-        except OSError as e:
-            failed.append(f'{r["path"]}: {e.strerror}')
+        except (OSError, ValueError) as e:
+            failed.append(f'{r["path"]}: {reason(e)}')
     return {"extracted": done, "failed": failed}
 
 

@@ -70,7 +70,7 @@ def rotate(ids, turns):
             _after_rotate(i, path, turns % 4)
             done += 1
         except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-            failed.append(f"{name}: {getattr(e, 'strerror', None) or e}")
+            failed.append(f"{name}: {lib.reason(e)}")
     return {"rotated": done, "failed": failed}
 
 
@@ -84,8 +84,7 @@ def _after_rotate(file_id, path, turns):
         turned.save(thumb, "JPEG", quality=80)
         if image_hash:
             image_hash = analyze.dhash(turned)
-    with open(path, "rb") as f:
-        sha = analyze.hashlib.sha256(f.read()).hexdigest()
+    sha = _digest(path).hex()
     st = os.stat(path)
     with lib.lock, lib.db:
         lib.db.execute("UPDATE files SET sha=?, hash=?, size=?, mtime=?, rev=rev+1 WHERE id=?",
@@ -220,12 +219,19 @@ def _copy_across(src, dst):
         shutil.copy2(src, part)
         if _digest(src) != _digest(part):
             raise OSError(0, "kopie is niet gelijk aan het origineel")
+        with open(part, "rb") as f:
+            os.fsync(f.fileno())  # echt op schijf voordat het origineel weggaat
         lib.give_owner(part, src)
         os.rename(part, dst)
     finally:
         if os.path.exists(part):
             os.remove(part)
-    os.remove(src)
+    try:
+        os.remove(src)
+    except OSError:
+        if os.path.exists(src):
+            os.remove(dst)  # origineel blijft, dan ook geen tweede exemplaar
+        raise
 
 
 def _move(old, new):
@@ -279,7 +285,7 @@ def move_all(what, groups, roots=()):
         try:
             _move_group(pairs)
         except (OSError, ValueError) as e:
-            failed.append(f"{pairs[0][0]}: {getattr(e, 'strerror', None) or e}")
+            failed.append(f"{pairs[0][0]}: {lib.reason(e)}")
             continue
         with lib.lock, lib.db:
             lib.db.executemany("INSERT INTO renames(batch,old,new,done,what) VALUES(?,?,?,?,?)",
@@ -328,7 +334,7 @@ def move(ids, folder, pair=False):
         try:
             _move_group(pairs)
         except (OSError, ValueError) as e:
-            failed.append(f"{going[0]['path']}: {getattr(e, 'strerror', None) or e}")
+            failed.append(f"{going[0]['path']}: {lib.reason(e)}")
             continue
         with lib.lock, lib.db:
             lib.db.executemany("INSERT INTO renames(batch,old,new,done,what) VALUES(?,?,?,?,?)",
@@ -351,6 +357,12 @@ def undo(what):
     for r in lib.track(rows):
         try:
             if r["trash"]:
+                with lib.lock:
+                    t = lib.db.execute("SELECT origin FROM trash WHERE id=?", (r["trash"],)).fetchone()
+                if not t or t["origin"] != r["old"]:  # intussen gewist of teruggezet
+                    with lib.lock, lib.db:
+                        lib.db.execute("DELETE FROM renames WHERE id=?", (r["id"],))
+                    raise OSError(0, "staat niet meer in de prullenbak")
                 lib.restore_one(r["trash"])
             else:
                 _move(r["new"], r["old"])
@@ -363,5 +375,5 @@ def undo(what):
             with lib.lock, lib.db:
                 lib.db.execute("DELETE FROM renames WHERE id=?", (r["id"],))
         except (OSError, ValueError) as e:
-            failed.append(f"{r['old']}: {getattr(e, 'strerror', None) or e}")
+            failed.append(f"{r['old']}: {lib.reason(e)}")
     return {"restored": done, "failed": failed}

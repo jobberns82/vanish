@@ -18,7 +18,7 @@ import library as lib
 import organize
 import sorter
 
-VERSION = "1.18.0"
+VERSION = "1.18.1"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 app = Flask(__name__, static_folder=None)
@@ -178,10 +178,11 @@ def scan():
             abort(400)
         if not os.path.isdir(lib.full(folder)):
             abort(400)
-        if lib.job["running"]:
-            return jsonify(error="Er loopt al een actie"), 409
-        if not lib.start_scan(folder):
-            return jsonify(error="Er loopt al een scan"), 409
+        with lib.lock:
+            if lib.job["running"]:
+                return jsonify(error="Er loopt al een actie"), 409
+            if not lib.start_scan(folder):
+                return jsonify(error="Er loopt al een scan"), 409
         lib.set_setting("tab:" + tab, folder)
         return jsonify(ok=True)
     except ValueError:
@@ -205,15 +206,19 @@ def cancel():
 
 
 def background(label, fn, *args, changes_files=False):
-    message = None
-    if changes_files and lib.state["running"]:
-        message = "Wacht tot de scan klaar is"
-    else:
+    with lib.lock:  # kijken en starten in een keer, zodat er niets tussendoor glipt
+        if changes_files and lib.state["running"]:
+            return jsonify(error="Wacht tot de scan klaar is"), 409
         job = lib.start_job(label, fn, *args)
-        if job:
-            return jsonify(job=job)
-        message = "Er loopt al een actie"
-    return jsonify(error=message), 409
+    if job:
+        return jsonify(job=job)
+    return jsonify(error="Er loopt al een actie"), 409
+
+
+def bad_name(name):
+    """Melding als dit geen naam voor een nieuwe map kan zijn."""
+    if "/" in name or "\\" in name or name.startswith((".", "@", "$")) or len(name.encode()) > 200:
+        return jsonify(error="Deze mapnaam kan niet: geen / en niet beginnen met een punt, @ of $"), 400
 
 
 @app.post("/api/trash")
@@ -224,8 +229,8 @@ def trash():
 @app.post("/api/move")
 def move():
     folder, name = str(body().get("folder", "")), str(body().get("name", "")).strip()
-    if "/" in name or "\\" in name or name.startswith((".", "@", "$")) or len(name.encode()) > 200:
-        return jsonify(error="Deze mapnaam kan niet: geen / en niet beginnen met een punt, @ of $"), 400
+    if error := bad_name(name):
+        return error
     try:
         if not os.path.isdir(lib.full(folder)):
             abort(400)
@@ -241,14 +246,14 @@ def move():
 @app.post("/api/trash-folder")
 def trash_folder():
     folder, name = str(body().get("folder", "")), str(body().get("name", "")).strip()
-    if "/" in name or "\\" in name or name.startswith((".", "@", "$")) or len(name.encode()) > 200:
-        return jsonify(error="Deze mapnaam kan niet: geen / en niet beginnen met een punt, @ of $"), 400
+    if error := bad_name(name):
+        return error
     if lib.job["running"] or lib.state["running"]:
         return jsonify(error="Wacht tot de scan of actie klaar is"), 409
     try:
         lib.set_trash_dir(os.path.join(folder, name) if name else folder)
     except (ValueError, OSError) as e:
-        return jsonify(error=getattr(e, "strerror", None) or str(e)), 400
+        return jsonify(error=lib.reason(e)), 400
     return background("Prullenbak verhuizen", lib.move_trash)
 
 
@@ -327,10 +332,11 @@ def compare_folders():
 
 @app.post("/api/compare/scan")
 def compare_scan():
-    if lib.job["running"] or lib.state["running"]:
-        return jsonify(error="Er loopt al een actie"), 409
     try:
-        compare.scan(str(body().get("a", "")), str(body().get("b", "")))
+        with lib.lock:
+            if lib.job["running"] or lib.state["running"]:
+                return jsonify(error="Er loopt al een actie"), 409
+            compare.scan(str(body().get("a", "")), str(body().get("b", "")))
     except ValueError as e:
         return jsonify(error=str(e)), 400
     return jsonify(ok=True)

@@ -2,7 +2,6 @@
 import bisect
 import json
 import os
-import time
 import re
 import time
 import uuid
@@ -31,13 +30,23 @@ def scan(a, b):
     for f in (a, b):
         if not os.path.isdir(lib.full(f)):
             raise ValueError("Map niet gevonden")
-    fa, fb = lib.full(a) + os.sep, lib.full(b) + os.sep
-    if fa.startswith(fb) or fb.startswith(fa):
+    fa, fb = lib.full(a), lib.full(b)
+    if holds(fa, fb) or holds(fb, fa):
         raise ValueError("Kies twee mappen die niet in elkaar liggen")
     lib.set_setting("cmp_a", a)
     lib.set_setting("cmp_b", b)
     lib.set_setting("cmp_ready", "")
     lib.start_scan(a, b, done=lambda: lib.set_setting("cmp_ready", "1"))
+
+
+def holds(outer, inner):
+    """Ligt inner in outer (of is het dezelfde map), ook als die via twee koppelingen te zien is?"""
+    while True:
+        if lib.same_file(outer, inner):
+            return True
+        if inner == os.path.dirname(inner):
+            return False
+        inner = os.path.dirname(inner)
 
 
 def pixels(r):
@@ -69,31 +78,35 @@ def same_shape(a, b):
     return abs(a["width"] / a["height"] - b["width"] / b["height"]) < 0.02 * a["width"] / a["height"]
 
 
+def small(*rows):
+    """De miniaturen op gelijk formaat, of None als er een ontbreekt."""
+    try:
+        found = []
+        for r in rows:
+            with Image.open(lib.thumb_path(r["path"])) as im:
+                found.append(np.asarray(im.convert("RGB").resize((96, 96), Image.BOX), dtype=np.int16))
+        return found
+    except OSError:
+        return None
+
+
 def look(a, b):
     """Vergelijkt de beelden zelf: (zelfde beeld, deel van het beeld dat gelijk is)."""
-    try:
-        small = []
-        for r in (a, b):
-            with Image.open(lib.thumb_path(r["path"])) as im:
-                small.append(np.asarray(im.convert("RGB").resize((96, 96), Image.BOX), dtype=np.int16))
-    except OSError:
+    images = small(a, b)
+    if not images:
         return False, 0.0
-    diff = np.abs(small[0] - small[1])
+    diff = np.abs(images[0] - images[1])
     blocks = diff.reshape(8, 12, 8, 12, 3).mean(axis=(1, 3, 4))
     return bool(diff.mean() < 5 and blocks.max() < 18), float((blocks < 6).mean())
 
 
 def intact_same(b, a):
     """Is wat er van een kapotte foto over is gelijk aan hetzelfde deel van a?"""
-    try:
-        small = []
-        for r in (b, a):
-            with Image.open(lib.thumb_path(r["path"])) as im:
-                small.append(np.asarray(im.convert("RGB").resize((96, 96), Image.BOX), dtype=np.int16))
-    except OSError:
+    images = small(b, a)
+    if not images:
         return False
-    grey = (np.abs(small[0] - 128) <= 3).all(axis=2).reshape(8, 12, 8, 12).mean(axis=(1, 3)) > 0.05   # ook half grijze blokken tellen niet mee
-    diff = np.abs(small[0] - small[1]).reshape(8, 12, 8, 12, 3).mean(axis=(1, 3, 4))
+    grey = (np.abs(images[0] - 128) <= 3).all(axis=2).reshape(8, 12, 8, 12).mean(axis=(1, 3)) > 0.05   # ook half grijze blokken tellen niet mee
+    diff = np.abs(images[0] - images[1]).reshape(8, 12, 8, 12, 3).mean(axis=(1, 3, 4))
     intact = ~grey
     # minstens een tiende van het beeld moet er nog zijn, en dat deel moet kloppen
     return bool(intact.mean() >= 0.1 and (diff[intact] < 6).mean() >= 0.9)
@@ -368,7 +381,8 @@ def check_trash():
                 b.setdefault(key, None)
             a, sure, _ = main.match(b)
             copy = ""
-            if a is not None and sure and os.path.exists(lib.full(a["path"])):
+            if (a is not None and sure and os.path.exists(lib.full(a["path"]))
+                    and not lib.same_file(lib.full(a["path"]), lib.full(t["stored"]))):
                 if a["sha"] == b["sha"] or (state(a) < 2 and state(a) <= state(b) and pixels(a) >= pixels(b) * 0.98):
                     copy = a["path"]
             safe, alone = safe + bool(copy), alone + (not copy)
@@ -404,7 +418,7 @@ def run(ids):
     def discard(r, extra):
         path = lib.full(r["path"])
         side = lib.sidecars(path, listings) if extra else []
-        number = lib._move_to_trash(path, lib.json.dumps(dict(r)))
+        number = lib._move_to_trash(path, json.dumps(dict(r)))
         with lib.lock, lib.db:
             lib.db.execute("DELETE FROM files WHERE id=?", (r["id"],))
         note(r["path"], "", number)
@@ -445,6 +459,8 @@ def run(ids):
                     a = unchanged(i["aid"])  # zonder het exemplaar dat blijft gaat niets weg
                     if not os.path.exists(lib.full(a["path"])):
                         raise OSError(0, "het exemplaar dat blijft ontbreekt")
+                    if lib.same_file(lib.full(a["path"]), lib.full(b["path"])):
+                        raise OSError(0, "dit is hetzelfde bestand als het exemplaar dat blijft")
                 discard(b, True)
             else:  # ontbreekt in A, of is beter dan wat er staat: erbij zetten
                 if i["action"] == "better":
@@ -452,7 +468,7 @@ def run(ids):
                 bring(b, i["target"])
             counts[i["action"]] += 1
         except (OSError, ValueError) as e:
-            failed.append(f"{i['b']}: {getattr(e, 'strerror', None) or e}")
+            failed.append(f"{i['b']}: {lib.reason(e)}")
     for folder in {os.path.dirname(i["b"]) for i in chosen}:
         organize.prune(folder, b_folder or ".")
     return {**counts, "failed": failed}
